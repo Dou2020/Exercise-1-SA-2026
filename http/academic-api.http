@@ -1,0 +1,133 @@
+### Colección de peticiones · API de inscripción de estudiantes y asignación de cursos
+# Formato .http (IntelliJ HTTP Client, VS Code REST Client o Yaak).
+# Ejecutar en orden sobre una aplicación recién iniciada: H2 empieza vacía y los id nacen en 1.
+
+@base = http://localhost:8080
+
+### ---------------------------------------------------------------- Flujo feliz
+
+### 1. Registrar estudiante 1 → 201 (correo en minúsculas)
+POST {{base}}/api/students
+Content-Type: application/json
+
+{"carne": "202612345", "name": "Ana López", "email": "Ana.Lopez@Ejemplo.com"}
+
+### 2. Registrar estudiante 2 → 201
+POST {{base}}/api/students
+Content-Type: application/json
+
+{"carne": "202612346", "name": "Luis Pérez", "email": "luis.perez@ejemplo.com"}
+
+### 3. Registrar curso 1 con cupo 1 → 201 (código en mayúsculas)
+POST {{base}}/api/courses
+Content-Type: application/json
+
+{"code": "is-101", "name": "Introducción a la programación", "capacity": 1}
+
+### 4. Registrar curso 2 con cupo 30 → 201
+POST {{base}}/api/courses
+Content-Type: application/json
+
+{"code": "MAT-1", "name": "Matemática básica", "capacity": 30}
+
+### 5. Asignar curso 1 al estudiante 1 → 201
+POST {{base}}/api/students/1/courses
+Content-Type: application/json
+
+{"courseId": 1}
+
+### 6. Asignar curso 2 al estudiante 1 → 201
+POST {{base}}/api/students/1/courses
+Content-Type: application/json
+
+{"courseId": 2}
+
+### 7. Cursos del estudiante 1 → 200 con dos cursos
+GET {{base}}/api/students/1/courses
+
+### 8. Cursos del estudiante 2 → 200 con lista vacía
+GET {{base}}/api/students/2/courses
+
+### ---------------------------------------------------------------- Casos negativos
+
+### 9. Campos inválidos → 400 con errors (carne, email, name)
+POST {{base}}/api/students
+Content-Type: application/json
+
+{"carne": "12-34", "name": "", "email": "no-es-correo"}
+
+### 10. JSON mal formado → 400
+POST {{base}}/api/students
+Content-Type: application/json
+
+{"carne":
+
+### 11. Carné repetido → 409
+POST {{base}}/api/students
+Content-Type: application/json
+
+{"carne": "202612345", "name": "Otra persona", "email": "otra@ejemplo.com"}
+
+### 12. Cupo igual a cero → 400 con errors (capacity)
+POST {{base}}/api/courses
+Content-Type: application/json
+
+{"code": "X-1", "name": "Curso sin cupo", "capacity": 0}
+
+### 13. Código repetido, sin distinguir mayúsculas → 409
+POST {{base}}/api/courses
+Content-Type: application/json
+
+{"code": "IS-101", "name": "Otro curso", "capacity": 5}
+
+### 14. Asignar sin courseId → 400 con errors (courseId)
+POST {{base}}/api/students/1/courses
+Content-Type: application/json
+
+{}
+
+### 15. Id de estudiante no positivo → 400 con errors (id)
+POST {{base}}/api/students/-1/courses
+Content-Type: application/json
+
+{"courseId": 1}
+
+### 16. Estudiante inexistente → 404
+POST {{base}}/api/students/999/courses
+Content-Type: application/json
+
+{"courseId": 1}
+
+### 17. Curso inexistente → 404
+POST {{base}}/api/students/1/courses
+Content-Type: application/json
+
+{"courseId": 999}
+
+### 18. Curso repetido para el mismo estudiante → 409
+POST {{base}}/api/students/1/courses
+Content-Type: application/json
+
+{"courseId": 1}
+
+### 19. Curso sin cupo (el curso 1 tiene cupo 1 y ya lo ocupa el estudiante 1) → 422
+POST {{base}}/api/students/2/courses
+Content-Type: application/json
+
+{"courseId": 1}
+
+### 20. Cursos de un estudiante inexistente → 404
+GET {{base}}/api/students/999/courses
+
+### 21. Id que no es número → 400 con errors (id)
+GET {{base}}/api/students/abc/courses
+
+### 22. El cliente solo acepta XML → 406
+GET {{base}}/api/students/1/courses
+Accept: application/xml
+
+### 23. Cuerpo en texto plano → 415
+POST {{base}}/api/students
+Content-Type: text/plain
+
+hola
