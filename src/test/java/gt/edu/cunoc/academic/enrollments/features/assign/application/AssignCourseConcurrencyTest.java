@@ -14,7 +14,10 @@ import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
 
+import gt.edu.cunoc.academic.TestcontainersConfiguration;
 import gt.edu.cunoc.academic.courses.features.register.application.RegisterCourseCommand;
 import gt.edu.cunoc.academic.courses.features.register.application.RegisterCourseUseCase;
 import gt.edu.cunoc.academic.enrollments.application.exception.CourseFullException;
@@ -23,8 +26,12 @@ import gt.edu.cunoc.academic.enrollments.features.liststudentcourses.application
 import gt.edu.cunoc.academic.students.features.register.application.RegisterStudentCommand;
 import gt.edu.cunoc.academic.students.features.register.application.RegisterStudentUseCase;
 
-/** Diez estudiantes piden a la vez un curso con cupo 3: se aceptan exactamente 3 y nunca se supera el cupo. */
+/**
+ * Diez estudiantes piden a la vez un curso con cupo 3 sobre PostgreSQL real: se aceptan exactamente 3, el cupo
+ * disponible termina en 0 (nunca negativo) y en la tabla quedan exactamente 3 asignaciones.
+ */
 @SpringBootTest
+@Import(TestcontainersConfiguration.class)
 class AssignCourseConcurrencyTest {
 
     private static final int STUDENTS = 10;
@@ -38,6 +45,8 @@ class AssignCourseConcurrencyTest {
     AssignCourseUseCase assignCourse;
     @Autowired
     ListStudentCoursesUseCase listStudentCourses;
+    @Autowired
+    JdbcClient jdbc;
 
     @Test
     void neverAssignsMoreStudentsThanTheCapacity() throws Exception {
@@ -83,5 +92,9 @@ class AssignCourseConcurrencyTest {
 
         assertThat(accepted).isEqualTo(CAPACITY);
         assertThat(assignedInDatabase).isEqualTo(CAPACITY);
+        assertThat(jdbc.sql("select count(*) from enrollment where course_id = :id").param("id", course)
+                .query(Integer.class).single()).isEqualTo(CAPACITY);
+        assertThat(jdbc.sql("select available_seats from course where id = :id").param("id", course)
+                .query(Integer.class).single()).isZero();
     }
 }

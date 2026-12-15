@@ -5,23 +5,24 @@ import java.util.Locale;
 import gt.edu.cunoc.academic.shared.errors.InvalidInputException;
 
 /** Curso con cupo. Java puro: no depende de JPA ni de HTTP. */
-public record Course(Long id, String code, String name, int capacity, int enrolledCount) {
+public record Course(Long id, String code, String name, int capacity, int availableSeats) {
 
     public Course {
         if (capacity <= 0) {
             throw new InvalidInputException("El cupo debe ser mayor que cero");
         }
-        if (enrolledCount < 0 || enrolledCount > capacity) {
-            throw new IllegalStateException("Los cupos ocupados deben estar entre 0 y el cupo del curso");
+        if (availableSeats < 0 || availableSeats > capacity) {
+            throw new IllegalStateException("Los lugares disponibles deben estar entre 0 y el cupo del curso");
         }
     }
 
-    /** Crea un curso nuevo, sin asignaciones, con el código en mayúsculas y sin espacios alrededor. */
+    /** Crea un curso nuevo, sin asignaciones (todo su cupo disponible), con el código normalizado. */
     public static Course create(String code, String name, int capacity) {
-        return new Course(null, code.trim().toUpperCase(Locale.ROOT), name.trim(), capacity, 0);
+        return new Course(null, normalizeCode(code), name.trim(), capacity, capacity);
     }
 
-    public int availableSeats() {
-        return capacity - enrolledCount;
+    /** El código es único sin distinguir mayúsculas: se guarda y se busca en mayúsculas, sin espacios alrededor. */
+    public static String normalizeCode(String code) {
+        return code.trim().toUpperCase(Locale.ROOT);
     }
 }

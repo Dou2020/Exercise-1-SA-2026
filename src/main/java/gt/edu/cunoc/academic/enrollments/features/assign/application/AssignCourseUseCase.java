@@ -20,6 +20,10 @@ import gt.edu.cunoc.academic.students.application.IStudentLookup;
 /**
  * «Asignar curso». Aplica las reglas en orden: el estudiante existe (404), el curso existe (404), el curso no está
  * repetido (409) y hay cupo (422). Recibe un Command y devuelve un Result: no conoce HTTP ni JPA.
+ *
+ * <p>Escribe en dos tablas dentro de una sola transacción: descuenta un lugar disponible del curso y registra la
+ * asignación con su fecha. Si no hay cupo, falla antes de escribir; si algo falla después de descontar el lugar,
+ * la transacción revierte ambas escrituras. Nunca queda un cambio parcial.
  */
 @Service
 public class AssignCourseUseCase {
@@ -50,8 +54,8 @@ public class AssignCourseUseCase {
         if (!courses.reserveSeat(command.courseId())) {
             throw new CourseFullException();
         }
-        // Si dos peticiones iguales llegan juntas, la restricción única hace fallar a una (409) y su reserva de
-        // cupo se revierte con la transacción.
+        // Si dos peticiones iguales llegan juntas, la restricción única hace fallar a una (409) y el lugar que
+        // descontó se devuelve al revertirse su transacción.
         Enrollment saved = enrollments.save(
                 Enrollment.assign(command.studentId(), command.courseId(),
                         OffsetDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS)));

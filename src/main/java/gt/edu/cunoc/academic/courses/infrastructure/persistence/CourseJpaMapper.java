@@ -10,12 +10,12 @@ final class CourseJpaMapper {
 
     static CourseJpaEntity toEntity(Course course) {
         return new CourseJpaEntity(course.id(), course.code(), course.name(), course.capacity(),
-                course.enrolledCount());
+                course.availableSeats());
     }
 
     static Course toDomain(CourseJpaEntity entity) {
         return new Course(entity.getId(), entity.getCode(), entity.getName(), entity.getCapacity(),
-                entity.getEnrolledCount());
+                entity.getAvailableSeats());
     }
 
     static CourseSummary toSummary(CourseJpaEntity entity) {

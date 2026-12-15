@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.OffsetDateTime;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Nested;
@@ -16,18 +17,22 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 import com.jayway.jsonpath.JsonPath;
 
 /**
- * Prueba el contrato HTTP de punta a punta sobre H2: códigos de estado, cuerpos de éxito y Problem Details.
+ * Prueba el contrato HTTP de punta a punta sobre PostgreSQL (Testcontainers): códigos de estado, cuerpos de éxito y
+ * Problem Details.
  * Cada prueba crea sus propios datos con carnés y códigos únicos.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@Import(TestcontainersConfiguration.class)
 class ApiContractTest {
 
     private static final AtomicInteger SEQUENCE = new AtomicInteger();
@@ -35,6 +40,8 @@ class ApiContractTest {
 
     @Autowired
     MockMvc mvc;
+    @Autowired
+    JdbcClient jdbc;
 
     @Nested
     class RegisterStudent {
@@ -272,6 +279,134 @@ class ApiContractTest {
         }
     }
 
+    /**
+     * La fecha de asignación la fija el servidor con su reloj. Para probar los bordes del rango, cada prueba inserta
+     * asignaciones con fechas conocidas directamente en la tabla (los estudiantes y cursos se crean por la API).
+     */
+    @Nested
+    class ListCourseStudents {
+
+        @Test
+        void returnsTheStudentsAssignedWithinTheRangeWithBothDaysIncluded() throws Exception {
+            String code = nextCode();
+            long course = registerCourse(code, 10);
+            long otherCourse = registerCourse(nextCode(), 10);
+            String firstCarne = nextCarne();
+            String lastCarne = nextCarne();
+            long dayBefore = registerStudent(nextCarne());
+            long first = registerStudent(firstCarne);
+            long last = registerStudent(lastCarne);
+            long dayAfter = registerStudent(nextCarne());
+            enroll(dayBefore, course, "2026-11-30T23:59:59-06:00");
+            enroll(last, course, "2026-12-10T23:59:59-06:00");
+            enroll(first, course, "2026-12-01T00:00:00-06:00");
+            enroll(dayAfter, course, "2026-12-11T00:00:00-06:00");
+            enroll(dayBefore, otherCourse, "2026-12-05T12:00:00-06:00");
+
+            listCourseStudents(code.toLowerCase(), "2026-12-01", "2026-12-10")
+                    .andExpect(status().isOk())
+                    .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(jsonPath("$", hasSize(2)))
+                    .andExpect(jsonPath("$[0].studentId").value(first))
+                    .andExpect(jsonPath("$[0].carne").value(firstCarne))
+                    .andExpect(jsonPath("$[0].name").value("Estudiante " + firstCarne))
+                    .andExpect(jsonPath("$[0].email").value("e" + firstCarne + "@ejemplo.com"))
+                    .andExpect(jsonPath("$[0].assignedAt").value("2026-12-01T00:00:00-06:00"))
+                    .andExpect(jsonPath("$[1].studentId").value(last))
+                    .andExpect(jsonPath("$[1].carne").value(lastCarne))
+                    .andExpect(jsonPath("$[1].assignedAt").value("2026-12-10T23:59:59-06:00"));
+        }
+
+        @Test
+        void comparesTheDatesInGuatemalaTime() throws Exception {
+            String code = nextCode();
+            long course = registerCourse(code, 10);
+            long student = registerStudent(nextCarne());
+            // 03:00 UTC del 11 de diciembre son las 21:00 del 10 de diciembre en Guatemala.
+            enroll(student, course, "2026-12-11T03:00:00Z");
+
+            listCourseStudents(code, "2026-12-10", "2026-12-10")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(1)))
+                    .andExpect(jsonPath("$[0].assignedAt").value("2026-12-10T21:00:00-06:00"));
+            listCourseStudents(code, "2026-12-11", "2026-12-11")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(0)));
+        }
+
+        @Test
+        void returnsAnEmptyListWhenNobodyWasAssignedInTheRange() throws Exception {
+            String code = nextCode();
+            registerCourse(code, 10);
+
+            listCourseStudents(code, "2026-01-01", "2026-01-31")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(0)));
+        }
+
+        @Test
+        void returns404WhenTheCourseDoesNotExist() throws Exception {
+            listCourseStudents("NO-EXISTE-1", "2026-12-01", "2026-12-10")
+                    .andExpect(status().isNotFound())
+                    .andExpect(content().contentType(PROBLEM))
+                    .andExpect(jsonPath("$.detail").value("Curso no encontrado"))
+                    .andExpect(jsonPath("$.instance").value("/api/courses/NO-EXISTE-1/students"));
+        }
+
+        @Test
+        void returns400WhenFromIsAfterToEvenIfTheCourseDoesNotExist() throws Exception {
+            listCourseStudents("NO-EXISTE-1", "2026-12-10", "2026-12-01")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentType(PROBLEM))
+                    .andExpect(jsonPath("$.title").value("Solicitud inválida"))
+                    .andExpect(jsonPath("$.detail")
+                            .value("La fecha inicial (from) no puede ser posterior a la final (to)"));
+        }
+
+        @Test
+        void returns400WhenADateIsMissing() throws Exception {
+            mvc.perform(get("/api/courses/{code}/students", "IS-101").param("from", "2026-12-01"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentType(PROBLEM))
+                    .andExpect(jsonPath("$.errors[0].field").value("to"))
+                    .andExpect(jsonPath("$.errors[0].message").value("Es obligatorio"));
+        }
+
+        @Test
+        void returns400WhenADateIsNotAnIsoDate() throws Exception {
+            listCourseStudents("IS-101", "01/12/2026", "2026-12-10")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentType(PROBLEM))
+                    .andExpect(jsonPath("$.errors[0].field").value("from"))
+                    .andExpect(jsonPath("$.errors[0].message").value("Tiene un formato inválido"));
+            listCourseStudents("IS-101", "2026-12-01", "2026-02-30")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors[0].field").value("to"));
+        }
+
+        @Test
+        void rejectsSqlInjectionAttemptsAsInvalidInput() throws Exception {
+            String code = nextCode();
+            long course = registerCourse(code, 10);
+            enroll(registerStudent(nextCarne()), course, "2026-12-05T10:00:00-06:00");
+
+            listCourseStudents(code, "2026-12-01' OR '1'='1", "2026-12-10")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors[0].field").value("from"));
+            listCourseStudents(code, "2026-12-01", "2026-12-10'; DROP TABLE enrollment; --")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors[0].field").value("to"));
+            listCourseStudents(code + "' OR '1'='1", "2026-12-01", "2026-12-10")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors[0].field").value("code"));
+
+            // Nada se alteró: la misma consulta con valores válidos sigue respondiendo lo esperado.
+            listCourseStudents(code, "2026-12-01", "2026-12-10")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(1)));
+        }
+    }
+
     @Test
     void unknownRoutesAlsoAnswerWithProblemDetails() throws Exception {
         mvc.perform(get("/api/no-existe"))
@@ -284,6 +419,18 @@ class ApiContractTest {
 
     private ResultActions postJson(String uri, String json) throws Exception {
         return mvc.perform(post(uri).contentType(MediaType.APPLICATION_JSON).content(json));
+    }
+
+    private ResultActions listCourseStudents(String code, String from, String to) throws Exception {
+        return mvc.perform(get("/api/courses/{code}/students", code).param("from", from).param("to", to));
+    }
+
+    private void enroll(long studentId, long courseId, String assignedAt) {
+        jdbc.sql("insert into enrollment (student_id, course_id, assigned_at) values (:student, :course, :at)")
+                .param("student", studentId)
+                .param("course", courseId)
+                .param("at", OffsetDateTime.parse(assignedAt))
+                .update();
     }
 
     private ResultActions assign(long studentId, long courseId) throws Exception {

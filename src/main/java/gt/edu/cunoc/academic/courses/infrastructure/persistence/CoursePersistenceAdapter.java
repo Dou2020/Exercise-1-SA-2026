@@ -43,6 +43,11 @@ class CoursePersistenceAdapter implements ICourseRepository, ICourseCatalog {
     }
 
     @Override
+    public Optional<CourseSummary> findSummaryByCode(String code) {
+        return courses.findByCode(Course.normalizeCode(code)).map(CourseJpaMapper::toSummary);
+    }
+
+    @Override
     public List<CourseSummary> findSummariesByIds(Collection<Long> courseIds) {
         return courses.findAllById(courseIds).stream().map(CourseJpaMapper::toSummary).toList();
     }
@@ -50,9 +55,9 @@ class CoursePersistenceAdapter implements ICourseRepository, ICourseCatalog {
     @Override
     public boolean reserveSeat(long courseId) {
         try {
-            return courses.reserveSeat(courseId) == 1;
+            return courses.takeSeat(courseId) == 1;
         } catch (DataIntegrityViolationException ex) {
-            // Respaldo: la restricción CHECK (enrolled_count <= capacity) también impide el sobrecupo.
+            // Respaldo: la restricción CHECK (available_seats >= 0) también impide quedar con cupo negativo.
             return false;
         }
     }

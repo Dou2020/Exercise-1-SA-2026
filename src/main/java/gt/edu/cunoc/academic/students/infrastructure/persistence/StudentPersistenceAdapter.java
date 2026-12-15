@@ -1,11 +1,15 @@
 package gt.edu.cunoc.academic.students.infrastructure.persistence;
 
+import java.util.Collection;
+import java.util.List;
+
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
 
 import gt.edu.cunoc.academic.students.application.IStudentLookup;
 import gt.edu.cunoc.academic.students.application.exception.DuplicateCarneException;
 import gt.edu.cunoc.academic.students.application.port.out.IStudentRepository;
+import gt.edu.cunoc.academic.students.application.readmodel.StudentSummary;
 import gt.edu.cunoc.academic.students.domain.Student;
 
 /** Adaptador JPA: implementa el puerto del módulo y el contrato que usan otros módulos. */
@@ -35,5 +39,13 @@ class StudentPersistenceAdapter implements IStudentRepository, IStudentLookup {
     @Override
     public boolean existsById(long studentId) {
         return students.existsById(studentId);
+    }
+
+    @Override
+    public List<StudentSummary> findSummariesByIds(Collection<Long> studentIds) {
+        return students.findAllById(studentIds).stream()
+                .map(entity -> new StudentSummary(entity.getId(), entity.getCarne(), entity.getName(),
+                        entity.getEmail()))
+                .toList();
     }
 }

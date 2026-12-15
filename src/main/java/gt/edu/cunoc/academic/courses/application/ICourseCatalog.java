@@ -13,11 +13,15 @@ public interface ICourseCatalog {
 
     Optional<CourseSummary> findSummaryById(long courseId);
 
+    /** Busca por código sin distinguir mayúsculas ni espacios alrededor. */
+    Optional<CourseSummary> findSummaryByCode(String code);
+
     List<CourseSummary> findSummariesByIds(Collection<Long> courseIds);
 
     /**
-     * Ocupa un lugar del curso de forma atómica. Devuelve {@code false} si el curso ya no tiene cupo; así nunca se
-     * supera el cupo aunque lleguen asignaciones al mismo tiempo. Debe llamarse dentro de una transacción.
+     * Descuenta un lugar disponible del curso de forma atómica. Devuelve {@code false}, sin cambiar nada, si el curso
+     * ya no tiene cupo; así nunca queda negativo aunque lleguen asignaciones al mismo tiempo. Debe llamarse dentro de
+     * la transacción que registra la asignación, para que ambas escrituras se confirmen o se reviertan juntas.
      */
     boolean reserveSeat(long courseId);
 }

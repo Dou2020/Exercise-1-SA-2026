@@ -24,6 +24,7 @@ import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.ServletWebRequest;
@@ -101,12 +102,20 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return handleExceptionInternal(ex, validationProblem(violations), headers, status, request);
     }
 
-    /** Un parámetro con tipo incorrecto, como {@code /api/students/abc}. */
+    /** Un parámetro con tipo incorrecto, como {@code /api/students/abc} o {@code ?from=ayer}. */
     @Override
     protected ResponseEntity<Object> handleTypeMismatch(TypeMismatchException ex, HttpHeaders headers,
             HttpStatusCode status, WebRequest request) {
         String field = ex.getPropertyName() != null ? ex.getPropertyName() : "parámetro";
         ProblemDetail body = validationProblem(List.of(new FieldViolation(field, "Tiene un formato inválido")));
+        return handleExceptionInternal(ex, body, headers, status, request);
+    }
+
+    /** Falta un parámetro obligatorio de la consulta, como {@code from} o {@code to}. */
+    @Override
+    protected ResponseEntity<Object> handleMissingServletRequestParameter(MissingServletRequestParameterException ex,
+            HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        ProblemDetail body = validationProblem(List.of(new FieldViolation(ex.getParameterName(), "Es obligatorio")));
         return handleExceptionInternal(ex, body, headers, status, request);
     }
 

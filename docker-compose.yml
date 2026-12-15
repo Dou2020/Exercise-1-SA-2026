@@ -1,0 +1,24 @@
+# Base de datos local: docker compose up -d
+# Las credenciales salen de .env (copia de .env.example, fuera de Git). Los datos viven en el volumen academic-data,
+# así que sobreviven a reinicios; docker compose down -v los borra.
+name: academic-api
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME:-academic_db}
+      POSTGRES_USER: ${DB_USER:-academic_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Copie .env.example a .env y defina DB_PASSWORD}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5434}:5432"
+    volumes:
+      - academic-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  academic-data:

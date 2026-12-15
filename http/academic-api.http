@@ -1,8 +1,16 @@
 ### Colección de peticiones · API de inscripción de estudiantes y asignación de cursos
 # Formato .http (IntelliJ HTTP Client, VS Code REST Client o Yaak).
-# Ejecutar en orden sobre una aplicación recién iniciada: H2 empieza vacía y los id nacen en 1.
+#
+# Ejecutar en orden sobre una base de datos vacía, para que los id nazcan en 1. PostgreSQL guarda los datos en un
+# volumen, así que para empezar de cero:
+#   docker compose down -v && docker compose up -d && ./mvnw spring-boot:run
+# (o bien ./mvnw spring-boot:test-run, que usa un PostgreSQL desechable en Testcontainers).
+#
+# La fecha de asignación es la de hoy (hora de Guatemala): el rango @desde–@hasta debe incluirla.
 
 @base = http://localhost:8080
+@desde = 2026-01-01
+@hasta = 2030-12-31
 
 ### ---------------------------------------------------------------- Flujo feliz
 
@@ -18,19 +26,19 @@ Content-Type: application/json
 
 {"carne": "202612346", "name": "Luis Pérez", "email": "luis.perez@ejemplo.com"}
 
-### 3. Registrar curso 1 con cupo 1 → 201 (código en mayúsculas)
+### 3. Registrar curso 1 con cupo 1 → 201 (código en mayúsculas, availableSeats = 1)
 POST {{base}}/api/courses
 Content-Type: application/json
 
 {"code": "is-101", "name": "Introducción a la programación", "capacity": 1}
 
-### 4. Registrar curso 2 con cupo 30 → 201
+### 4. Registrar curso 2 con cupo 30 → 201 (availableSeats = 30)
 POST {{base}}/api/courses
 Content-Type: application/json
 
 {"code": "MAT-1", "name": "Matemática básica", "capacity": 30}
 
-### 5. Asignar curso 1 al estudiante 1 → 201
+### 5. Asignar curso 1 al estudiante 1 → 201 (el curso 1 queda con 0 lugares disponibles)
 POST {{base}}/api/students/1/courses
 Content-Type: application/json
 
@@ -48,86 +56,113 @@ GET {{base}}/api/students/1/courses
 ### 8. Cursos del estudiante 2 → 200 con lista vacía
 GET {{base}}/api/students/2/courses
 
+### 9. Asignar curso 2 al estudiante 2 → 201
+POST {{base}}/api/students/2/courses
+Content-Type: application/json
+
+{"courseId": 2}
+
+### 10. Estudiantes asignados a MAT-1 en el rango → 200 con los dos estudiantes, en orden de asignación
+GET {{base}}/api/courses/mat-1/students?from={{desde}}&to={{hasta}}
+
+### 11. Estudiantes asignados en un rango sin asignaciones → 200 con lista vacía
+GET {{base}}/api/courses/MAT-1/students?from=2025-01-01&to=2025-12-31
+
 ### ---------------------------------------------------------------- Casos negativos
 
-### 9. Campos inválidos → 400 con errors (carne, email, name)
+### 12. Campos inválidos → 400 con errors (carne, email, name)
 POST {{base}}/api/students
 Content-Type: application/json
 
 {"carne": "12-34", "name": "", "email": "no-es-correo"}
 
-### 10. JSON mal formado → 400
+### 13. JSON mal formado → 400
 POST {{base}}/api/students
 Content-Type: application/json
 
 {"carne":
 
-### 11. Carné repetido → 409
+### 14. Carné repetido → 409
 POST {{base}}/api/students
 Content-Type: application/json
 
 {"carne": "202612345", "name": "Otra persona", "email": "otra@ejemplo.com"}
 
-### 12. Cupo igual a cero → 400 con errors (capacity)
+### 15. Cupo igual a cero → 400 con errors (capacity)
 POST {{base}}/api/courses
 Content-Type: application/json
 
 {"code": "X-1", "name": "Curso sin cupo", "capacity": 0}
 
-### 13. Código repetido, sin distinguir mayúsculas → 409
+### 16. Código repetido, sin distinguir mayúsculas → 409
 POST {{base}}/api/courses
 Content-Type: application/json
 
 {"code": "IS-101", "name": "Otro curso", "capacity": 5}
 
-### 14. Asignar sin courseId → 400 con errors (courseId)
+### 17. Asignar sin courseId → 400 con errors (courseId)
 POST {{base}}/api/students/1/courses
 Content-Type: application/json
 
 {}
 
-### 15. Id de estudiante no positivo → 400 con errors (id)
+### 18. Id de estudiante no positivo → 400 con errors (id)
 POST {{base}}/api/students/-1/courses
 Content-Type: application/json
 
 {"courseId": 1}
 
-### 16. Estudiante inexistente → 404
+### 19. Estudiante inexistente → 404
 POST {{base}}/api/students/999/courses
 Content-Type: application/json
 
 {"courseId": 1}
 
-### 17. Curso inexistente → 404
+### 20. Curso inexistente → 404
 POST {{base}}/api/students/1/courses
 Content-Type: application/json
 
 {"courseId": 999}
 
-### 18. Curso repetido para el mismo estudiante → 409
+### 21. Curso repetido para el mismo estudiante → 409
 POST {{base}}/api/students/1/courses
 Content-Type: application/json
 
 {"courseId": 1}
 
-### 19. Curso sin cupo (el curso 1 tiene cupo 1 y ya lo ocupa el estudiante 1) → 422
+### 22. Curso sin cupo (el curso 1 tiene cupo 1 y ya lo ocupa el estudiante 1) → 422, sin ningún cambio
 POST {{base}}/api/students/2/courses
 Content-Type: application/json
 
 {"courseId": 1}
 
-### 20. Cursos de un estudiante inexistente → 404
+### 23. Cursos de un estudiante inexistente → 404
 GET {{base}}/api/students/999/courses
 
-### 21. Id que no es número → 400 con errors (id)
+### 24. Id que no es número → 400 con errors (id)
 GET {{base}}/api/students/abc/courses
 
-### 22. El cliente solo acepta XML → 406
+### 25. El cliente solo acepta XML → 406
 GET {{base}}/api/students/1/courses
 Accept: application/xml
 
-### 23. Cuerpo en texto plano → 415
+### 26. Cuerpo en texto plano → 415
 POST {{base}}/api/students
 Content-Type: text/plain
 
 hola
+
+### 27. Estudiantes asignados: rango invertido (from posterior a to) → 400
+GET {{base}}/api/courses/MAT-1/students?from=2026-12-31&to=2026-12-01
+
+### 28. Estudiantes asignados: falta to → 400 con errors (to)
+GET {{base}}/api/courses/MAT-1/students?from=2026-12-01
+
+### 29. Estudiantes asignados: fecha que no es AAAA-MM-DD → 400 con errors (from)
+GET {{base}}/api/courses/MAT-1/students?from=01/12/2026&to=2026-12-31
+
+### 30. Estudiantes asignados: intento de inyección SQL en la fecha → 400 con errors (from); la consulta no se altera
+GET {{base}}/api/courses/MAT-1/students?from=2026-01-01%27%20OR%20%271%27%3D%271&to=2026-12-31
+
+### 31. Estudiantes asignados de un curso inexistente → 404
+GET {{base}}/api/courses/NO-EXISTE/students?from={{desde}}&to={{hasta}}

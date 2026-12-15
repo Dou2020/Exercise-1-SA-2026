@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: API de inscripción de estudiantes y asignación de cursos
-  version: 1.0.0
-  summary: Unidad académica ficticia · Ejercicio individual E1+E2 · Software Avanzado · CUNOC · USAC
+  version: 1.1.0
+  summary: Unidad académica ficticia · Ejercicio individual E1+E2+E3 · Software Avanzado · CUNOC · USAC
   description: |
     Contrato escrito y **fuente de verdad** de la API. El contrato que genera springdoc
     (`/v3/api-docs`) sirve solo para explorar y detectar diferencias.
@@ -10,7 +10,8 @@ info:
     ## Orden de validación
     Cada petición se evalúa en este orden y responde con el primer código que aplique:
 
-    1. **400**: la forma es inválida (JSON roto, campo obligatorio ausente, formato o rango incorrecto).
+    1. **400**: la forma es inválida (JSON roto, campo o parámetro obligatorio ausente, formato o rango incorrecto,
+       rango de fechas invertido).
     2. **404**: el estudiante o el curso no existe.
     3. **409**: choca con el estado actual (carné, código o asignación repetidos).
     4. **422**: viola otra regla de negocio (el curso no tiene cupo).
@@ -19,6 +20,10 @@ info:
     Todos los errores usan Problem Details (RFC 9457) con `Content-Type: application/problem+json`.
     Los errores de forma agregan la extensión `errors` con un elemento por campo inválido.
     Las respuestas de error nunca incluyen trazas de pila ni mensajes internos.
+
+    ## Fechas
+    Las fechas y horas se expresan en hora de Guatemala (UTC−6). Los parámetros `from` y `to` son fechas ISO
+    (`AAAA-MM-DD`) e incluyen el día completo.
 servers:
   - url: http://localhost:8080
     description: Ejecución local (`./mvnw spring-boot:run`)
@@ -30,7 +35,7 @@ tags:
   - name: Cursos
     description: Registro de cursos con cupo.
   - name: Asignaciones
-    description: Asignación de cursos a estudiantes y consulta de sus cursos.
+    description: Asignación de cursos a estudiantes, consulta de sus cursos y de los estudiantes asignados a un curso.
 paths:
   /api/students:
     post:
@@ -155,7 +160,10 @@ paths:
       description: |
         Reglas, en este orden: **el estudiante existe** (404), **el curso existe** (404),
         **el curso no está repetido** para el estudiante (409) y **hay cupo** (422).
-        La asignación ocupa un lugar del curso; aunque lleguen peticiones simultáneas, nunca se supera el cupo.
+
+        Registra la asignación con su fecha y **descuenta un lugar del cupo disponible en una sola transacción**.
+        Si no hay cupo (422) o la operación falla, no se realiza ningún cambio. Aunque lleguen peticiones
+        simultáneas, el cupo disponible nunca queda negativo.
       requestBody:
         required: true
         content:
@@ -316,6 +324,92 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/courses/{code}/students:
+    parameters:
+      - $ref: '#/components/parameters/CourseCode'
+    get:
+      tags: [Asignaciones]
+      operationId: listCourseStudents
+      summary: Estudiantes asignados
+      description: |
+        Estudiantes asignados al curso cuya **fecha de asignación** cae entre `from` y `to`, ambos días incluidos,
+        en hora de Guatemala. Devuelve la lista en orden de asignación; puede ser vacía.
+
+        Reglas, en este orden: **el rango no está invertido** (400) y **el curso existe** (404). Las fechas
+        viajan a la base de datos como parámetros de la consulta, nunca concatenadas en el SQL.
+      parameters:
+        - $ref: '#/components/parameters/DateFrom'
+        - $ref: '#/components/parameters/DateTo'
+      responses:
+        '200':
+          description: Estudiantes asignados en el rango.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CourseStudent'
+              example:
+                - studentId: 1
+                  carne: '202612345'
+                  name: Ana López
+                  email: ana.lopez@ejemplo.com
+                  assignedAt: '2026-12-11T09:05:00-06:00'
+                - studentId: 2
+                  carne: '202612346'
+                  name: Luis Pérez
+                  email: luis.perez@ejemplo.com
+                  assignedAt: '2026-12-11T09:07:00-06:00'
+        '400':
+          description: Fecha ausente, con formato inválido o rango invertido; o código con caracteres no permitidos.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ValidationProblem'
+              examples:
+                fechaAusente:
+                  summary: Falta to
+                  value:
+                    title: Solicitud inválida
+                    status: 400
+                    detail: La solicitud tiene campos inválidos
+                    instance: /api/courses/IS-101/students
+                    errors:
+                      - field: to
+                        message: Es obligatorio
+                formatoInvalido:
+                  summary: from no es una fecha AAAA-MM-DD
+                  value:
+                    title: Solicitud inválida
+                    status: 400
+                    detail: La solicitud tiene campos inválidos
+                    instance: /api/courses/IS-101/students
+                    errors:
+                      - field: from
+                        message: Tiene un formato inválido
+                rangoInvertido:
+                  summary: from es posterior a to
+                  value:
+                    title: Solicitud inválida
+                    status: 400
+                    detail: La fecha inicial (from) no puede ser posterior a la final (to)
+                    instance: /api/courses/IS-101/students
+        '404':
+          description: El curso no existe.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                title: Recurso no encontrado
+                status: 404
+                detail: Curso no encontrado
+                instance: /api/courses/NO-EXISTE/students
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
 components:
   parameters:
     StudentId:
@@ -328,6 +422,33 @@ components:
         format: int64
         minimum: 1
       example: 1
+    CourseCode:
+      name: code
+      in: path
+      required: true
+      description: Código del curso, sin distinguir mayúsculas.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9-]{1,20}$'
+      example: IS-101
+    DateFrom:
+      name: from
+      in: query
+      required: true
+      description: Primer día del rango (incluido), en hora de Guatemala.
+      schema:
+        type: string
+        format: date
+      example: '2026-12-01'
+    DateTo:
+      name: to
+      in: query
+      required: true
+      description: Último día del rango (incluido), en hora de Guatemala. No puede ser anterior a `from`.
+      schema:
+        type: string
+        format: date
+      example: '2026-12-31'
 
   responses:
     InvalidStudent:
@@ -473,7 +594,8 @@ components:
         availableSeats:
           type: integer
           format: int32
-          description: Lugares libres; al registrar el curso es igual al cupo.
+          minimum: 0
+          description: Lugares libres. Al registrar el curso es igual al cupo; cada asignación descuenta uno y nunca es negativo.
 
     AssignCourseRequest:
       type: object
@@ -519,6 +641,25 @@ components:
           type: string
           format: date-time
 
+    CourseStudent:
+      type: object
+      required: [studentId, carne, name, email, assignedAt]
+      properties:
+        studentId:
+          type: integer
+          format: int64
+        carne:
+          type: string
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        assignedAt:
+          type: string
+          format: date-time
+          description: Fecha de asignación, hora de Guatemala (UTC−6).
+
     Problem:
       type: object
       description: Problem Details (RFC 9457). Si `type` no aparece, equivale a `about:blank`.
@@ -561,7 +702,7 @@ components:
       properties:
         field:
           type: string
-          description: Campo del cuerpo o parámetro de la ruta.
+          description: Campo del cuerpo, parámetro de la ruta o parámetro de la consulta.
           example: carne
         message:
           type: string

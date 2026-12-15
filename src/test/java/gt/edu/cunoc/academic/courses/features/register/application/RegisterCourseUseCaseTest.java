@@ -31,7 +31,7 @@ class RegisterCourseUseCaseTest {
         when(courses.existsByCode("IS-101")).thenReturn(false);
         when(courses.save(any())).thenAnswer(call -> {
             Course c = call.getArgument(0);
-            return new Course(1L, c.code(), c.name(), c.capacity(), c.enrolledCount());
+            return new Course(1L, c.code(), c.name(), c.capacity(), c.availableSeats());
         });
 
         RegisterCourseResult result = useCase.handle(
