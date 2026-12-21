@@ -1,5 +1,6 @@
 package gt.edu.cunoc.academic;
 
+import static gt.edu.cunoc.academic.TestTokens.coordinator;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -28,7 +29,9 @@ import com.jayway.jsonpath.JsonPath;
 /**
  * Prueba el contrato HTTP de punta a punta sobre PostgreSQL (Testcontainers): códigos de estado, cuerpos de éxito y
  * Problem Details.
- * Cada prueba crea sus propios datos con carnés y códigos únicos.
+ * Cada prueba crea sus propios datos con carnés y códigos únicos. Las peticiones llegan autenticadas como
+ * coordinador ({@link TestTokens#coordinator()}, todos los permisos); la seguridad se prueba en
+ * {@link SecurityIntegrationTest}.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -103,7 +106,7 @@ class ApiContractTest {
 
         @Test
         void returns415WhenTheBodyIsNotJson() throws Exception {
-            mvc.perform(post("/api/students").contentType(MediaType.TEXT_PLAIN).content("hola"))
+            mvc.perform(post("/api/students").with(coordinator()).contentType(MediaType.TEXT_PLAIN).content("hola"))
                     .andExpect(status().isUnsupportedMediaType())
                     .andExpect(content().contentType(PROBLEM))
                     .andExpect(jsonPath("$.title").value("Tipo de contenido no compatible"));
@@ -111,7 +114,7 @@ class ApiContractTest {
 
         @Test
         void returns406WhenTheClientOnlyAcceptsXml() throws Exception {
-            mvc.perform(post("/api/students").contentType(MediaType.APPLICATION_JSON)
+            mvc.perform(post("/api/students").with(coordinator()).contentType(MediaType.APPLICATION_JSON)
                             .accept(MediaType.APPLICATION_XML).content(studentJson(nextCarne())))
                     .andExpect(status().isNotAcceptable());
         }
@@ -174,7 +177,7 @@ class ApiContractTest {
                     .andExpect(jsonPath("$.courseName").value("Curso " + code))
                     .andExpect(jsonPath("$.assignedAt").isString());
 
-            mvc.perform(get("/api/students/{id}/courses", student))
+            mvc.perform(get("/api/students/{id}/courses", student).with(coordinator()))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$", hasSize(1)))
                     .andExpect(jsonPath("$[0].courseId").value(course))
@@ -254,7 +257,7 @@ class ApiContractTest {
         void returnsAnEmptyListForAStudentWithoutCourses() throws Exception {
             long student = registerStudent(nextCarne());
 
-            mvc.perform(get("/api/students/{id}/courses", student))
+            mvc.perform(get("/api/students/{id}/courses", student).with(coordinator()))
                     .andExpect(status().isOk())
                     .andExpect(content().contentType(MediaType.APPLICATION_JSON))
                     .andExpect(jsonPath("$", hasSize(0)));
@@ -262,7 +265,7 @@ class ApiContractTest {
 
         @Test
         void returns404WhenTheStudentDoesNotExist() throws Exception {
-            mvc.perform(get("/api/students/{id}/courses", 999_999))
+            mvc.perform(get("/api/students/{id}/courses", 999_999).with(coordinator()))
                     .andExpect(status().isNotFound())
                     .andExpect(content().contentType(PROBLEM))
                     .andExpect(jsonPath("$.detail").value("Estudiante no encontrado"))
@@ -271,7 +274,7 @@ class ApiContractTest {
 
         @Test
         void returns400WhenTheIdIsNotANumber() throws Exception {
-            mvc.perform(get("/api/students/abc/courses"))
+            mvc.perform(get("/api/students/abc/courses").with(coordinator()))
                     .andExpect(status().isBadRequest())
                     .andExpect(content().contentType(PROBLEM))
                     .andExpect(jsonPath("$.errors[0].field").value("id"))
@@ -365,7 +368,7 @@ class ApiContractTest {
 
         @Test
         void returns400WhenADateIsMissing() throws Exception {
-            mvc.perform(get("/api/courses/{code}/students", "IS-101").param("from", "2026-12-01"))
+            mvc.perform(get("/api/courses/{code}/students", "IS-101").with(coordinator()).param("from", "2026-12-01"))
                     .andExpect(status().isBadRequest())
                     .andExpect(content().contentType(PROBLEM))
                     .andExpect(jsonPath("$.errors[0].field").value("to"))
@@ -409,7 +412,7 @@ class ApiContractTest {
 
     @Test
     void unknownRoutesAlsoAnswerWithProblemDetails() throws Exception {
-        mvc.perform(get("/api/no-existe"))
+        mvc.perform(get("/api/no-existe").with(coordinator()))
                 .andExpect(status().isNotFound())
                 .andExpect(content().contentType(PROBLEM))
                 .andExpect(jsonPath("$.detail").value("La ruta solicitada no existe"));
@@ -418,11 +421,12 @@ class ApiContractTest {
     // ---------------------------------------------------------------- utilidades
 
     private ResultActions postJson(String uri, String json) throws Exception {
-        return mvc.perform(post(uri).contentType(MediaType.APPLICATION_JSON).content(json));
+        return mvc.perform(post(uri).with(coordinator()).contentType(MediaType.APPLICATION_JSON).content(json));
     }
 
     private ResultActions listCourseStudents(String code, String from, String to) throws Exception {
-        return mvc.perform(get("/api/courses/{code}/students", code).param("from", from).param("to", to));
+        return mvc.perform(get("/api/courses/{code}/students", code).with(coordinator())
+                .param("from", from).param("to", to));
     }
 
     private void enroll(long studentId, long courseId, String assignedAt) {

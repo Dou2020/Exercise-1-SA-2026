@@ -13,9 +13,13 @@ import org.springframework.beans.TypeMismatchException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.web.ErrorResponse;
 import org.springframework.validation.FieldError;
 import org.springframework.validation.method.ParameterErrors;
@@ -38,12 +42,14 @@ import jakarta.servlet.http.HttpServletRequest;
 /**
  * Único traductor de errores de la API. Todas las respuestas de error usan Problem Details (RFC 9457,
  * {@code application/problem+json}); los errores de forma agregan la extensión {@code errors: [{field, message}]}.
+ * También arma los 401 y 403 de la cadena de seguridad, que se los entrega desde los filtros.
  * Nunca se exponen trazas de pila, mensajes de Java o SQL ni nombres de tablas.
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+    private static final String BEARER = "Bearer";
 
     /** Un error de validación de un campo, del cuerpo o de la ruta. */
     public record FieldViolation(String field, String message) {
@@ -69,6 +75,34 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(InvalidInputException.class)
     ProblemDetail invalidInput(InvalidInputException ex, HttpServletRequest request) {
         return withInstance(problem(HttpStatus.BAD_REQUEST, ex.getMessage()), request);
+    }
+
+    // ---------------------------------------------------------------- seguridad (401 y 403)
+
+    /** Credenciales incorrectas en el inicio de sesión. */
+    @ExceptionHandler(UnauthorizedException.class)
+    ResponseEntity<ProblemDetail> unauthorized(UnauthorizedException ex, HttpServletRequest request) {
+        return unauthorizedResponse(BEARER, ex.getMessage(), request);
+    }
+
+    /**
+     * Llega desde la cadena de seguridad: falta el token, o la firma, la vigencia o el emisor no son válidos. El
+     * motivo exacto no se devuelve; con un token inválido, {@code WWW-Authenticate} lleva {@code error="invalid_token"}
+     * (RFC 6750).
+     */
+    @ExceptionHandler(AuthenticationException.class)
+    ResponseEntity<ProblemDetail> unauthenticated(AuthenticationException ex, HttpServletRequest request) {
+        if (ex instanceof OAuth2AuthenticationException) {
+            return unauthorizedResponse(BEARER + " error=\"invalid_token\"",
+                    "El token de acceso no es válido o ya venció", request);
+        }
+        return unauthorizedResponse(BEARER, "Se requiere un token de acceso (Authorization: Bearer)", request);
+    }
+
+    /** Token válido, pero sin el permiso o el rol que exige la operación. */
+    @ExceptionHandler(AccessDeniedException.class)
+    ProblemDetail forbidden(AccessDeniedException ex, HttpServletRequest request) {
+        return withInstance(problem(HttpStatus.FORBIDDEN, "No tiene permiso para realizar esta operación"), request);
     }
 
     @ExceptionHandler(Exception.class)
@@ -157,6 +191,14 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         };
     }
 
+    private static ResponseEntity<ProblemDetail> unauthorizedResponse(String challenge, String detail,
+            HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                .header(HttpHeaders.WWW_AUTHENTICATE, challenge)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(withInstance(problem(HttpStatus.UNAUTHORIZED, detail), request));
+    }
+
     private static ProblemDetail problem(HttpStatus status, String detail) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
         problem.setTitle(titleFor(status));
@@ -179,6 +221,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     private static String titleFor(HttpStatusCode status) {
         return switch (status.value()) {
             case 400 -> "Solicitud inválida";
+            case 401 -> "No autenticado";
+            case 403 -> "Acceso denegado";
             case 404 -> "Recurso no encontrado";
             case 405 -> "Método no permitido";
             case 406 -> "Formato de respuesta no disponible";

@@ -1,20 +1,40 @@
 openapi: 3.1.0
 info:
   title: API de inscripción de estudiantes y asignación de cursos
-  version: 1.1.0
-  summary: Unidad académica ficticia · Ejercicio individual E1+E2+E3 · Software Avanzado · CUNOC · USAC
+  version: 2.0.0
+  summary: Unidad académica ficticia · Ejercicios individuales E1–E4 · Software Avanzado · CUNOC · USAC
   description: |
     Contrato escrito y **fuente de verdad** de la API. El contrato que genera springdoc
     (`/v3/api-docs`) sirve solo para explorar y detectar diferencias.
 
+    ## Seguridad (E4)
+    Toda operación exige un JWT en `Authorization: Bearer <token>`, salvo `POST /api/auth/login` y la
+    documentación. El token lo emite `POST /api/auth/login` (HS256, emisor `academic-api`, vigencia de 30 minutos
+    por defecto) y la API valida su firma, su vigencia y su emisor en cada petición, sin sesiones.
+
+    El token lleva el rol de la cuenta (`roles`) y los permisos que ese rol concede (`permissions`):
+
+    | Rol | Permisos |
+    | :--- | :--- |
+    | `COORDINATOR` | `courses:write`, `students:write`, `enrollments:write` |
+    | `ASSISTANT` | `students:write`, `enrollments:write` |
+
+    Las escrituras exigen un **permiso** y las consultas, uno de los dos **roles**. Sin token, o con uno inválido
+    o vencido, la respuesta es **401** con `WWW-Authenticate: Bearer`; con un token válido sin el permiso o el rol,
+    **403**. Ambas usan el mismo formato Problem Details que el resto de errores.
+
+    La versión 2.0.0 rompe la compatibilidad con la 1.x: las operaciones que antes eran públicas ahora exigen token.
+
     ## Orden de validación
     Cada petición se evalúa en este orden y responde con el primer código que aplique:
 
-    1. **400**: la forma es inválida (JSON roto, campo o parámetro obligatorio ausente, formato o rango incorrecto,
+    1. **401** y **403**: la cadena de seguridad revisa el token antes que nada; sin un token válido no se valida el
+       cuerpo.
+    2. **400**: la forma es inválida (JSON roto, campo o parámetro obligatorio ausente, formato o rango incorrecto,
        rango de fechas invertido).
-    2. **404**: el estudiante o el curso no existe.
-    3. **409**: choca con el estado actual (carné, código o asignación repetidos).
-    4. **422**: viola otra regla de negocio (el curso no tiene cupo).
+    3. **404**: el estudiante o el curso no existe.
+    4. **409**: choca con el estado actual (carné, código o asignación repetidos).
+    5. **422**: viola otra regla de negocio (el curso no tiene cupo).
 
     ## Errores
     Todos los errores usan Problem Details (RFC 9457) con `Content-Type: application/problem+json`.
@@ -27,9 +47,12 @@ info:
 servers:
   - url: http://localhost:8080
     description: Ejecución local (`./mvnw spring-boot:run`)
-# La API es pública en este ejercicio: ninguna operación requiere autenticación.
-security: []
+# Desde E4 toda operación exige un JWT, salvo las que declaran `security: []` (el inicio de sesión).
+security:
+  - bearerAuth: []
 tags:
+  - name: Autenticación
+    description: Inicio de sesión del personal; devuelve el JWT que exigen las demás operaciones.
   - name: Estudiantes
     description: Registro de estudiantes (el carné es único).
   - name: Cursos
@@ -37,6 +60,73 @@ tags:
   - name: Asignaciones
     description: Asignación de cursos a estudiantes, consulta de sus cursos y de los estudiantes asignados a un curso.
 paths:
+  /api/auth/login:
+    post:
+      tags: [Autenticación]
+      operationId: login
+      summary: Iniciar sesión
+      description: |
+        Operación pública. Verifica el usuario y la contraseña (guardada en BCrypt) y devuelve un JWT firmado.
+        Un usuario inexistente y una contraseña incorrecta reciben la misma respuesta, para no revelar qué
+        usuarios existen. Las cuentas del personal se crean al arrancar a partir de variables de entorno.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              username: coordinador
+              password: '<contraseña de APP_COORDINATOR_PASSWORD>'
+      responses:
+        '200':
+          description: 'Credenciales válidas; el token se envía en `Authorization: Bearer <accessToken>`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              example:
+                accessToken: eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJhY2FkZW1pYy1hcGkiLCJzdWIiOiJjb29yZGluYWRvciJ9.firma
+                tokenType: Bearer
+                expiresIn: 1800
+        '400':
+          description: Falta el usuario o la contraseña, o exceden su longitud.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ValidationProblem'
+              example:
+                title: Solicitud inválida
+                status: 400
+                detail: La solicitud tiene campos inválidos
+                instance: /api/auth/login
+                errors:
+                  - field: password
+                    message: La contraseña es obligatoria
+                  - field: username
+                    message: El usuario es obligatorio
+        '401':
+          description: Usuario o contraseña incorrectos (mismo mensaje en los dos casos).
+          headers:
+            WWW-Authenticate:
+              $ref: '#/components/headers/WwwAuthenticate'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                title: No autenticado
+                status: 401
+                detail: Usuario o contraseña incorrectos
+                instance: /api/auth/login
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/students:
     post:
       tags: [Estudiantes]
@@ -44,6 +134,8 @@ paths:
       summary: Registrar estudiante
       description: |
         Regla: **el carné es único**. El nombre se guarda sin espacios alrededor y el correo en minúsculas.
+
+        **Requiere el permiso `students:write`** (coordinador y asistente).
       requestBody:
         required: true
         content:
@@ -69,6 +161,10 @@ paths:
                 registeredAt: '2026-12-11T09:00:00-06:00'
         '400':
           $ref: '#/components/responses/InvalidStudent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '406':
           $ref: '#/components/responses/NotAcceptable'
         '409':
@@ -95,6 +191,8 @@ paths:
       description: |
         Reglas: **el código es único** (sin distinguir mayúsculas; se guarda en mayúsculas) y
         **el cupo es mayor que cero**. El cupo es un rango, así que un valor ≤ 0 responde 400.
+
+        **Requiere el permiso `courses:write`**, que solo concede el rol `COORDINATOR`: el asistente recibe 403.
       requestBody:
         required: true
         content:
@@ -132,6 +230,10 @@ paths:
                 errors:
                   - field: capacity
                     message: El cupo debe ser mayor que cero
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '406':
           $ref: '#/components/responses/NotAcceptable'
         '409':
@@ -164,6 +266,8 @@ paths:
         Registra la asignación con su fecha y **descuenta un lugar del cupo disponible en una sola transacción**.
         Si no hay cupo (422) o la operación falla, no se realiza ningún cambio. Aunque lleguen peticiones
         simultáneas, el cupo disponible nunca queda negativo.
+
+        **Requiere el permiso `enrollments:write`** (coordinador y asistente).
       requestBody:
         required: true
         content:
@@ -222,6 +326,10 @@ paths:
                     errors:
                       - field: id
                         message: Tiene un formato inválido
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: El estudiante o el curso no existe.
           content:
@@ -275,7 +383,10 @@ paths:
       tags: [Asignaciones]
       operationId: listStudentCourses
       summary: Cursos del estudiante
-      description: Regla, **el estudiante existe** (404). Devuelve los cursos en orden de asignación; puede ser una lista vacía.
+      description: |
+        Regla, **el estudiante existe** (404). Devuelve los cursos en orden de asignación; puede ser una lista vacía.
+
+        **Requiere el rol** `COORDINATOR` o `ASSISTANT`.
       responses:
         '200':
           description: Cursos asignados al estudiante.
@@ -308,6 +419,10 @@ paths:
                 errors:
                   - field: id
                     message: Tiene un formato inválido
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: El estudiante no existe.
           content:
@@ -337,6 +452,8 @@ paths:
 
         Reglas, en este orden: **el rango no está invertido** (400) y **el curso existe** (404). Las fechas
         viajan a la base de datos como parámetros de la consulta, nunca concatenadas en el SQL.
+
+        **Requiere el rol** `COORDINATOR` o `ASSISTANT`.
       parameters:
         - $ref: '#/components/parameters/DateFrom'
         - $ref: '#/components/parameters/DateTo'
@@ -394,6 +511,10 @@ paths:
                     status: 400
                     detail: La fecha inicial (from) no puede ser posterior a la final (to)
                     instance: /api/courses/IS-101/students
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           description: El curso no existe.
           content:
@@ -411,6 +532,28 @@ paths:
           $ref: '#/components/responses/InternalError'
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        JWT de `POST /api/auth/login` (HS256, emisor `academic-api`). Claims: `sub` (usuario), `iat`, `exp`,
+        `roles` (por ejemplo `["ASSISTANT"]`) y `permissions` (por ejemplo `["students:write", "enrollments:write"]`).
+
+  headers:
+    WwwAuthenticate:
+      description: |
+        Esquema de autenticación que exige la API. `Bearer` si falta el token; `Bearer error="invalid_token"` si el
+        token no es válido (firma, vigencia o emisor), según RFC 6750.
+      schema:
+        type: string
+      examples:
+        sinToken:
+          value: Bearer
+        tokenInvalido:
+          value: Bearer error="invalid_token"
+
   parameters:
     StudentId:
       name: id
@@ -451,6 +594,42 @@ components:
       example: '2026-12-31'
 
   responses:
+    Unauthorized:
+      description: |
+        Falta el token, o su firma, su vigencia o su emisor no son válidos. El motivo exacto no se devuelve.
+      headers:
+        WWW-Authenticate:
+          $ref: '#/components/headers/WwwAuthenticate'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            sinToken:
+              summary: Sin cabecera Authorization
+              value:
+                title: No autenticado
+                status: 401
+                detail: 'Se requiere un token de acceso (Authorization: Bearer)'
+                instance: /api/students/1/courses
+            tokenInvalido:
+              summary: Token alterado, firmado con otra clave, vencido o de otro emisor
+              value:
+                title: No autenticado
+                status: 401
+                detail: El token de acceso no es válido o ya venció
+                instance: /api/students/1/courses
+    Forbidden:
+      description: El token es válido, pero su rol no concede el permiso (o el rol) que exige la operación.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            title: Acceso denegado
+            status: 403
+            detail: No tiene permiso para realizar esta operación
+            instance: /api/courses
     InvalidStudent:
       description: Forma inválida; `errors` trae un elemento por campo.
       content:
@@ -516,6 +695,38 @@ components:
             instance: /api/students
 
   schemas:
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: coordinador
+        password:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 72
+          description: Hasta 72 caracteres (límite de BCrypt).
+
+    LoginResponse:
+      type: object
+      required: [accessToken, tokenType, expiresIn]
+      properties:
+        accessToken:
+          type: string
+          description: JWT firmado (HS256).
+        tokenType:
+          type: string
+          const: Bearer
+        expiresIn:
+          type: integer
+          format: int64
+          description: Segundos de vigencia del token desde que se emitió.
+          example: 1800
+
     RegisterStudentRequest:
       type: object
       required: [carne, name, email]

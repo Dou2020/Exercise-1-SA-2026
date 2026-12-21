@@ -1,10 +1,12 @@
 # API de inscripción de estudiantes y asignación de cursos
 
-Ejercicio individual E1+E2+E3 · Software Avanzado · Ingeniería en Ciencias y Sistemas · CUNOC · USAC.
+Ejercicios individuales E1–E4 · Software Avanzado · Ingeniería en Ciencias y Sistemas · CUNOC · USAC.
 
 API REST de una unidad académica ficticia. Permite registrar estudiantes y cursos, asignar cursos a un estudiante respetando el cupo, y consultar los cursos de cada estudiante. «Asignar curso» está construido como un slice **REPR** con un **Command** como entrada del caso de uso. Las entradas se validan con **Jakarta Bean Validation**, todos los errores usan **Problem Details (RFC 9457)** y el contrato **OpenAPI** describe las respuestas de éxito y de error.
 
 Desde E3 la API usa **PostgreSQL** (Docker Compose, volumen persistente, credenciales fuera de Git) y **Flyway** lleva las restricciones que dependen de los datos a la base de datos. Asignar un curso **registra la fecha de asignación y descuenta un lugar del cupo disponible en una sola transacción**: si no hay cupo, no cambia nada. Un endpoint nuevo consulta los estudiantes asignados a un curso en un rango de fechas, con una consulta parametrizada.
+
+Desde E4 la API se protege con **Spring Security y JWT**. La cadena de filtros es sin estado: solo el inicio de sesión y la documentación son públicos, y todo lo demás exige un token `Bearer`. La API emite el token con su propio inicio de sesión (contraseñas en **BCrypt**) y valida su firma, su vigencia y su emisor en cada petición. Además del rol, las escrituras exigen un **permiso**: registrar un curso pide `courses:write`, y quien no lo tiene recibe **403**. Los 401 y 403 salen en el mismo formato Problem Details que el resto de errores.
 
 ## Contenido
 
@@ -12,6 +14,8 @@ Desde E3 la API usa **PostgreSQL** (Docker Compose, volumen persistente, credenc
 - [Ejecución](#ejecución)
 - [Pruebas](#pruebas)
 - [Endpoints y reglas de negocio](#endpoints-y-reglas-de-negocio)
+- [Seguridad](#seguridad)
+- [Cómo obtener un token](#cómo-obtener-un-token)
 - [Ejemplos con curl](#ejemplos-con-curl)
 - [Formato uniforme de errores](#formato-uniforme-de-errores)
 - [Contrato OpenAPI](#contrato-openapi)
@@ -29,27 +33,28 @@ Desde E3 la API usa **PostgreSQL** (Docker Compose, volumen persistente, credenc
 | :--- | :--- |
 | Java | 21 (también corre en 25) |
 | Spring Boot | 4.2.0 (Spring MVC, Data JPA, JDBC, Validation, Flyway) |
+| Seguridad | Spring Security 7 como servidor de recursos OAuth 2.0 (JWT HS256 con Nimbus), BCrypt |
 | Base de datos | PostgreSQL 16 (`postgres:16-alpine`) en Docker Compose |
 | Migraciones | Flyway (con `flyway-database-postgresql`) |
 | OpenAPI / Swagger UI | springdoc-openapi 3.2.1 |
-| Pruebas | JUnit, Mockito, AssertJ, MockMvc, Testcontainers 2 |
+| Pruebas | JUnit, Mockito, AssertJ, MockMvc, spring-security-test, Testcontainers 2 |
 
 ## Ejecución
 
 ```bash
-cp .env.example .env          # una sola vez; luego cambie DB_PASSWORD en .env
+cp .env.example .env          # una sola vez; luego cambie DB_PASSWORD, JWT_SECRET y las contraseñas APP_* en .env
 docker compose up -d          # PostgreSQL 16 en 127.0.0.1:5434, con volumen persistente
 ./mvnw spring-boot:run        # Flyway aplica las migraciones al arrancar
 ```
 
 La API queda en `http://localhost:8080`. En Windows: `mvnw.cmd spring-boot:run`.
 
-Sin Docker Compose ni `.env`, `./mvnw spring-boot:test-run` arranca la API con un PostgreSQL desechable en Testcontainers (los datos se pierden al detenerla).
+Sin Docker Compose ni `.env`, `./mvnw spring-boot:test-run` arranca la API con un PostgreSQL desechable en Testcontainers (los datos se pierden al detenerla). En ese modo la clave JWT y las cuentas son las ficticias de [src/test/resources/config/application.properties](src/test/resources/config/application.properties) (`coordinador.prueba` y `asistente.prueba`), que solo sirven para pruebas.
 
 ### Base de datos y credenciales
 
 - [docker-compose.yml](docker-compose.yml) levanta `postgres:16-alpine` y guarda los datos en el volumen `academic-data`: sobreviven a `docker compose down` y a reinicios. `docker compose down -v` borra el volumen y la siguiente ejecución empieza vacía, con los id desde 1.
-- Las credenciales **no están en Git**. [.env.example](.env.example) es la plantilla versionada; la copia `.env` está en `.gitignore`. Compose lee `.env` para crear la base de datos y falla de inmediato si falta `DB_PASSWORD`. La aplicación lo importa con `spring.config.import=optional:file:.env[.properties]`; las variables de entorno reales tienen prioridad.
+- Las credenciales **no están en Git**: ni la de la base de datos, ni la clave de firma de los JWT, ni las contraseñas del personal. [.env.example](.env.example) es la plantilla versionada, con los nombres de las variables y valores de ejemplo que no sirven; la copia `.env` está en `.gitignore`. Compose lee `.env` para crear la base de datos y falla de inmediato si falta `DB_PASSWORD`. La aplicación lo importa con `spring.config.import=optional:file:.env[.properties]`; las variables de entorno reales tienen prioridad.
 - El puerto se publica solo en `127.0.0.1` y es el **5434** del host, para no chocar con un PostgreSQL ya instalado (5432).
 
 | Variable | Valor por defecto | Uso |
@@ -59,6 +64,12 @@ Sin Docker Compose ni `.env`, `./mvnw spring-boot:test-run` arranca la API con u
 | `DB_NAME` | `academic_db` | Base de datos |
 | `DB_USER` | `academic_user` | Usuario |
 | `DB_PASSWORD` | (sin valor) | Contraseña; obligatoria en `.env` |
+| `JWT_SECRET` | (sin valor) | Clave HMAC con la que la API firma y valida sus JWT. Obligatoria y de **al menos 32 bytes**; si falta o es más corta, la API no arranca. Genere una con `openssl rand -base64 48` |
+| `JWT_TTL` | `30m` | Vigencia de cada token (`30m`, `1h`, …) |
+| `APP_COORDINATOR_USERNAME` / `APP_COORDINATOR_PASSWORD` | (sin valor) | Cuenta del coordinador (todos los permisos). Obligatorias |
+| `APP_ASSISTANT_USERNAME` / `APP_ASSISTANT_PASSWORD` | (sin valor) | Cuenta del asistente (sin `courses:write`). Obligatorias |
+
+Las dos cuentas del personal se crean al arrancar si no existen, con la contraseña en BCrypt. Una cuenta que ya existe nunca se modifica: cambiar la contraseña en `.env` después del primer arranque no la cambia en la base (para eso, `docker compose down -v`). El log solo registra los roles creados, nunca usuarios ni contraseñas.
 
 | Recurso | URL |
 | :--- | :--- |
@@ -77,27 +88,29 @@ Para generar un JAR ejecutable: `./mvnw package` y luego `java -jar target/acade
 ./mvnw test -Dtest='ApiContractTest$ListCourseStudents'  # un grupo anidado
 ```
 
-Las pruebas de integración no usan la base de Compose: cada contexto de Spring levanta su propio PostgreSQL 16 en Testcontainers ([TestcontainersConfiguration](src/test/java/gt/edu/cunoc/academic/TestcontainersConfiguration.java), misma imagen que Compose), y Flyway aplica las mismas migraciones que en ejecución normal.
+Las pruebas de integración no usan la base de Compose: cada contexto de Spring levanta su propio PostgreSQL 16 en Testcontainers ([TestcontainersConfiguration](src/test/java/gt/edu/cunoc/academic/TestcontainersConfiguration.java), misma imagen que Compose), y Flyway aplica las mismas migraciones que en ejecución normal. Tampoco dependen de `.env`: [src/test/resources/config/application.properties](src/test/resources/config/application.properties) trae una clave JWT y unas cuentas ficticias. Las peticiones de `ApiContractTest` llegan autenticadas con [TestTokens](src/test/java/gt/edu/cunoc/academic/TestTokens.java), un `jwt()` de spring-security-test con el rol y los permisos que salen de `Role.permissions()`. `SecurityIntegrationTest` usa el inicio de sesión real y tokens firmados de verdad.
 
 | Tipo | Clases | Qué comprueba |
 | :--- | :--- | :--- |
-| Unitarias, sin Spring | `AssignCourseUseCaseTest`, `RegisterStudentUseCaseTest`, `RegisterCourseUseCaseTest`, `ListStudentCoursesUseCaseTest`, `ListCourseStudentsUseCaseTest`, `CourseTest` | Reglas de negocio y su orden, con los puertos reemplazados por dobles de Mockito. Por ejemplo, si el curso está repetido no se reserva cupo, y el rango `from`–`to` se convierte a `[from 00:00, to + 1 día 00:00)` en hora de Guatemala. |
+| Unitarias, sin Spring | `AssignCourseUseCaseTest`, `RegisterStudentUseCaseTest`, `RegisterCourseUseCaseTest`, `ListStudentCoursesUseCaseTest`, `ListCourseStudentsUseCaseTest`, `CourseTest`; desde E4 `LoginUseCaseTest`, `SeedStaffUseCaseTest`, `RoleTest`, `JwtPropertiesTest`, `StaffAccountsPropertiesTest` | Reglas de negocio y su orden, con los puertos reemplazados por dobles de Mockito. Por ejemplo, si el curso está repetido no se reserva cupo, y el rango `from`–`to` se convierte a `[from 00:00, to + 1 día 00:00)` en hora de Guatemala. En E4: un usuario inexistente también compara la contraseña y recibe el mismo error; el arranque no sobrescribe cuentas existentes ni guarda la contraseña sin hash; el asistente no tiene `courses:write`; una clave JWT de menos de 32 bytes o una variable ausente impiden el arranque. |
 | Contrato HTTP | `ApiContractTest` (MockMvc + PostgreSQL) | Códigos 200, 201, 400, 404, 409, 415, 406 y 422; cuerpos de éxito; Problem Details con `errors` y mensajes en español; `Content-Type: application/problem+json`. Para «Estudiantes asignados»: bordes del rango incluidos, comparación en hora de Guatemala, rango invertido, fecha ausente o mal formada e intentos de inyección SQL. |
 | Transacción | `AssignCourseTransactionTest` | Asignar descuenta un lugar y guarda la fecha; sin cupo no se escribe nada; si el `INSERT` de la asignación falla después de descontar el lugar, la transacción lo devuelve |
 | Restricciones de la base | `DatabaseConstraintsTest` | Con SQL directo, sin pasar por los casos de uso: carné único, código único, curso no repetido por estudiante, lugares disponibles nunca negativos ni mayores que el cupo, cupo mayor que cero |
+| Seguridad | `SecurityIntegrationTest` (MockMvc + PostgreSQL) | Inicio de sesión real: 200 con un token cuyos claims son el emisor, el rol y sus permisos; 401 con el mismo mensaje para contraseña incorrecta y usuario inexistente; 400 con campos vacíos. Acceso válido con el token del inicio de sesión. **401** sin token (`WWW-Authenticate: Bearer`) y con un token mal formado, firmado con otra clave, vencido o de otro emisor (`error="invalid_token"`). **403** para el asistente que registra un curso; 403 para un token con el rol pero sin permisos (la escritura se decide por permiso) y para uno sin rol en una consulta. La documentación es pública |
 | Concurrencia | `AssignCourseConcurrencyTest` | Diez estudiantes piden a la vez un curso con cupo 3: se aceptan exactamente 3, quedan 3 filas y el cupo disponible termina en 0 |
 
 ## Endpoints y reglas de negocio
 
-| Operación | Éxito | Reglas | Errores |
-| :--- | :--- | :--- | :--- |
-| `POST /api/students` · registrar estudiante | **201** | El carné es único | 400 · 409 |
-| `POST /api/courses` · registrar curso | **201** | El código es único; el cupo es mayor que cero | 400 · 409 |
-| `POST /api/students/{id}/courses` · asignar curso | **201** | El estudiante y el curso existen; el curso no está repetido; hay cupo. Registra la asignación con su fecha y descuenta un lugar del cupo disponible **en una sola transacción**; si no hay cupo, no cambia nada | 400 · 404 · 409 · 422 |
-| `GET /api/students/{id}/courses` · cursos del estudiante | **200** | El estudiante existe | 400 · 404 |
-| `GET /api/courses/{code}/students?from=…&to=…` · estudiantes asignados | **200** | El rango no está invertido; el curso existe. Filtra por fecha de asignación, ambos días incluidos, en hora de Guatemala | 400 · 404 |
+| Operación | Acceso | Éxito | Reglas | Errores |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST /api/auth/login` · iniciar sesión | Pública | **200** | Usuario y contraseña correctos; devuelve el JWT | 400 · 401 |
+| `POST /api/students` · registrar estudiante | Permiso `students:write` | **201** | El carné es único | 400 · 401 · 403 · 409 |
+| `POST /api/courses` · registrar curso | Permiso **`courses:write`** (solo el coordinador) | **201** | El código es único; el cupo es mayor que cero | 400 · 401 · 403 · 409 |
+| `POST /api/students/{id}/courses` · asignar curso | Permiso `enrollments:write` | **201** | El estudiante y el curso existen; el curso no está repetido; hay cupo. Registra la asignación con su fecha y descuenta un lugar del cupo disponible **en una sola transacción**; si no hay cupo, no cambia nada | 400 · 401 · 403 · 404 · 409 · 422 |
+| `GET /api/students/{id}/courses` · cursos del estudiante | Rol `COORDINATOR` o `ASSISTANT` | **200** | El estudiante existe | 400 · 401 · 403 · 404 |
+| `GET /api/courses/{code}/students?from=…&to=…` · estudiantes asignados | Rol `COORDINATOR` o `ASSISTANT` | **200** | El rango no está invertido; el curso existe. Filtra por fecha de asignación, ambos días incluidos, en hora de Guatemala | 400 · 401 · 403 · 404 |
 
-Además, cualquier operación puede responder **406** si el cliente no acepta JSON y **500** ante una falla inesperada. Los `POST` responden **415** si el cuerpo no es JSON.
+Además, cualquier operación puede responder **406** si el cliente no acepta JSON y **500** ante una falla inesperada. Los `POST` responden **415** si el cuerpo no es JSON. La seguridad se revisa antes que todo lo demás: sin un token válido la respuesta es 401 aunque el cuerpo también sea inválido.
 
 ### Qué valida cada petición
 
@@ -117,6 +130,7 @@ Además, cualquier operación puede responder **406** si el cliente no acepta JS
 
 Cada petición se evalúa en este orden y responde con el primer código que aplique. Es la convención vista en clase:
 
+0. **¿Trae un token válido con el permiso o el rol que pide la operación?** Si no, **401** o **403**. Lo resuelve la cadena de seguridad antes de llegar al endpoint.
 1. **¿La forma es válida?** Si no, **400**: JSON roto, campo o parámetro ausente, formato o rango incorrecto. Lo resuelve Bean Validation antes de llegar al caso de uso; el rango de fechas invertido lo revisa el caso de uso antes de buscar el curso.
 2. **¿Existe el recurso?** Si no, **404**: estudiante o curso inexistente.
 3. **¿Choca con el estado actual?** Si sí, **409**: carné, código o asignación repetidos.
@@ -124,29 +138,128 @@ Cada petición se evalúa en este orden y responde con el primer código que apl
 
 «El cupo es mayor que cero» aparece en el enunciado como regla, pero es un **rango sobre la propia entrada**, así que se valida en la forma (`@Positive`) y responde **400**. El dominio (`Course`) y la base de datos (`CHECK capacity > 0`) lo vuelven a garantizar.
 
+## Seguridad
+
+La configuración está en [SecurityConfiguration](src/main/java/gt/edu/cunoc/academic/configuration/SecurityConfiguration.java).
+
+**Cadena sin estado.** La API es un servidor de recursos OAuth 2.0 que valida sus propios JWT. No usa sesiones (`STATELESS`), cookies, formulario de inicio de sesión ni HTTP Basic, así que CSRF no aplica y está desactivado. Cada petición trae su token en `Authorization: Bearer <token>` y la API lo valida sola, sin consultar la base de datos.
+
+**Rutas públicas (mínimas y explícitas):** `POST /api/auth/login`, la documentación (`/swagger-ui.html`, `/swagger-ui/**`, `/v3/api-docs/**`, `/openapi.yaml`) y `/error`. Todo lo demás exige token (`anyRequest().authenticated()`).
+
+**Roles y permisos.** Cada cuenta tiene un rol, y cada rol concede un conjunto fijo de permisos. La relación está en un solo lugar, [Role](src/main/java/gt/edu/cunoc/academic/identity/domain/Role.java):
+
+| Rol | Permisos | Quién es |
+| :--- | :--- | :--- |
+| `COORDINATOR` | `courses:write`, `students:write`, `enrollments:write` | Coordinación académica |
+| `ASSISTANT` | `students:write`, `enrollments:write` | Asistente de control académico: no crea cursos |
+
+| Regla en la cadena | Rutas |
+| :--- | :--- |
+| `hasAuthority("courses:write")` | `POST /api/courses` |
+| `hasAuthority("students:write")` | `POST /api/students` |
+| `hasAuthority("enrollments:write")` | `POST /api/students/{id}/courses` |
+| `hasAnyRole("COORDINATOR", "ASSISTANT")` | `GET /api/students/{id}/courses`, `GET /api/courses/{code}/students` |
+
+Las escrituras se autorizan **por permiso, no por rol**: la cadena no sabe qué roles conceden `courses:write`. Para dar ese permiso a otro rol basta con cambiar `Role`, sin tocar la cadena. `SecurityIntegrationTest` lo comprueba con un token que trae el rol `ASSISTANT` pero ningún permiso: no puede registrar estudiantes.
+
+**El token.** `POST /api/auth/login` emite un JWT HS256 firmado con `JWT_SECRET` ([JwtTokenIssuer](src/main/java/gt/edu/cunoc/academic/identity/infrastructure/security/JwtTokenIssuer.java)):
+
+```json
+{
+  "iss": "academic-api",
+  "sub": "asistente",
+  "iat": 1797887320,
+  "exp": 1797889120,
+  "roles": ["ASSISTANT"],
+  "permissions": ["enrollments:write", "students:write"]
+}
+```
+
+Al recibirlo, la API valida la **firma** (HS256 con la misma clave), la **vigencia** (`exp` y `nbf`) y el **emisor** (`iss` debe ser `academic-api`). Un `JwtAuthenticationConverter` convierte `roles` en las autoridades `ROLE_<rol>` que comprueba `hasRole`, y `permissions` en autoridades sin prefijo (`courses:write`), las que comprueba `hasAuthority`.
+
+**Contraseñas.** Se guarda solo su hash BCrypt (tabla `app_user`, migración `V6__create_app_user.sql`). Un usuario inexistente se compara contra un hash ficticio, así que tarda lo mismo y recibe el mismo mensaje que una contraseña incorrecta: «Usuario o contraseña incorrectos». Ni el `toString` del Request ni el del Command muestran la contraseña.
+
+**401 y 403.** Ocurren en los filtros, antes de llegar a un controlador. El punto de entrada y el manejador de acceso denegado los entregan al `HandlerExceptionResolver` de Spring MVC. Así los arma el mismo `GlobalExceptionHandler` que el resto de errores, con `title`, `status`, `detail` e `instance` y `Content-Type: application/problem+json`:
+
+| Caso | Código | `WWW-Authenticate` | `detail` |
+| :--- | :--- | :--- | :--- |
+| Sin cabecera `Authorization` | 401 | `Bearer` | Se requiere un token de acceso (Authorization: Bearer) |
+| Token mal formado, alterado, vencido o de otro emisor | 401 | `Bearer error="invalid_token"` | El token de acceso no es válido o ya venció |
+| Usuario o contraseña incorrectos en el inicio de sesión | 401 | `Bearer` | Usuario o contraseña incorrectos |
+| Token válido sin el permiso o el rol | 403 | — | No tiene permiso para realizar esta operación |
+
+```json
+{
+  "title": "Acceso denegado",
+  "status": 403,
+  "detail": "No tiene permiso para realizar esta operación",
+  "instance": "/api/courses"
+}
+```
+
+La respuesta nunca dice por qué un token es inválido (firma, vigencia o emisor): eso solo ayudaría a quien intenta falsificarlo.
+
+## Cómo obtener un token
+
+1. Defina en `.env` las variables `JWT_SECRET`, `APP_COORDINATOR_*` y `APP_ASSISTANT_*` (vea [Base de datos y credenciales](#base-de-datos-y-credenciales)) y arranque la API. Al arrancar se crean las dos cuentas.
+2. Inicie sesión. Para no escribir la contraseña en la terminal, cargue `.env` en el shell:
+
+   ```bash
+   set -a; . ./.env; set +a
+   curl -s -X POST http://localhost:8080/api/auth/login \
+     -H 'Content-Type: application/json' \
+     -d "{\"username\":\"$APP_COORDINATOR_USERNAME\",\"password\":\"$APP_COORDINATOR_PASSWORD\"}"
+   ```
+
+   ```json
+   { "accessToken": "eyJraWQiOiJGaEVxNmRXc2NS…", "tokenType": "Bearer", "expiresIn": 1800 }
+   ```
+
+3. Guarde el token y envíelo en `Authorization: Bearer` en cada petición:
+
+   ```bash
+   TOKEN=$(curl -s -X POST http://localhost:8080/api/auth/login -H 'Content-Type: application/json' \
+     -d "{\"username\":\"$APP_COORDINATOR_USERNAME\",\"password\":\"$APP_COORDINATOR_PASSWORD\"}" | jq -r .accessToken)
+
+   curl -i http://localhost:8080/api/students/1/courses -H "Authorization: Bearer $TOKEN"
+   ```
+
+El token vence a los 30 minutos (`JWT_TTL`); después responde 401 y hay que iniciar sesión otra vez. No hay tokens de renovación. Para el asistente, use `APP_ASSISTANT_USERNAME` y `APP_ASSISTANT_PASSWORD`. En Swagger UI, el botón **Authorize** del «Contrato escrito» acepta el token.
+
+### Evidencia: acceso válido, 401 y 403
+
+- [docs/evidencia/seguridad.md](docs/evidencia/seguridad.md) tiene los comandos `curl` y las respuestas **observadas** (código, cabeceras y cuerpo) del inicio de sesión, de un acceso válido (201), de los dos 401 (sin token y con un token alterado) y del 403 (el asistente intenta registrar un curso).
+- La colección [http/academic-api.http](http/academic-api.http) repite los mismos casos en las peticiones 32–39.
+
 ## Ejemplos con curl
+
+Todas las peticiones llevan el token del coordinador en `$TOKEN` (vea [Cómo obtener un token](#cómo-obtener-un-token)).
 
 ```bash
 # Registrar estudiante → 201
 curl -i -X POST http://localhost:8080/api/students \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"carne":"202612345","name":"Ana López","email":"ana.lopez@ejemplo.com"}'
 
 # Registrar curso con cupo 1 → 201
 curl -i -X POST http://localhost:8080/api/courses \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"code":"IS-101","name":"Introducción a la programación","capacity":1}'
 
 # Asignar el curso 1 al estudiante 1 → 201
 curl -i -X POST http://localhost:8080/api/students/1/courses \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"courseId":1}'
 
 # Cursos del estudiante 1 → 200
-curl -i http://localhost:8080/api/students/1/courses
+curl -i http://localhost:8080/api/students/1/courses -H "Authorization: Bearer $TOKEN"
 
 # Estudiantes asignados a IS-101 en diciembre de 2026 → 200
-curl -i 'http://localhost:8080/api/courses/IS-101/students?from=2026-12-01&to=2026-12-31'
+curl -i 'http://localhost:8080/api/courses/IS-101/students?from=2026-12-01&to=2026-12-31' \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 Respuesta de la asignación:
@@ -178,11 +291,11 @@ Respuesta de «Estudiantes asignados»:
 ]
 ```
 
-La colección [http/academic-api.http](http/academic-api.http) tiene 31 peticiones en orden: el flujo feliz y todos los casos negativos (400, 404, 409, 422, 406 y 415). Se ejecuta sobre una base vacía (`docker compose down -v && docker compose up -d`) desde IntelliJ, desde VS Code con REST Client o desde Yaak.
+La colección [http/academic-api.http](http/academic-api.http) tiene 41 peticiones en orden. Las dos primeras inician sesión como coordinador y como asistente. Siguen el flujo feliz, todos los casos negativos (400, 404, 409, 422, 406 y 415) y, desde E4, los de seguridad (401, 403 y el acceso que sí concede el rol del asistente). Se ejecuta sobre una base vacía (`docker compose down -v && docker compose up -d`) desde VS Code con **REST Client**. Usa su sintaxis: las credenciales salen de `.env` con `{{$dotenv APP_…}}` y el token, de la respuesta con nombre `loginCoordinador`. Por eso no corre tal cual en el cliente HTTP de IntelliJ. El 2026-12-21 se ejecutó completa contra una base vacía, y las 41 respondieron el código que indica su título.
 
 ## Formato uniforme de errores
 
-Todos los errores, tanto los de las reglas de negocio como los que produce Spring MVC (JSON roto, ruta inexistente, 405, 406, 415), salen de un único `@RestControllerAdvice`: [GlobalExceptionHandler](src/main/java/gt/edu/cunoc/academic/shared/errors/GlobalExceptionHandler.java). Usan Problem Details (RFC 9457) con `Content-Type: application/problem+json`.
+Todos los errores, tanto los de las reglas de negocio como los que produce Spring MVC (JSON roto, ruta inexistente, 405, 406, 415) y la cadena de seguridad (401, 403), salen de un único `@RestControllerAdvice`: [GlobalExceptionHandler](src/main/java/gt/edu/cunoc/academic/shared/errors/GlobalExceptionHandler.java). Usan Problem Details (RFC 9457) con `Content-Type: application/problem+json`.
 
 | Miembro | Contenido |
 | :--- | :--- |
@@ -224,6 +337,9 @@ Los casos de uso no conocen HTTP: lanzan excepciones de aplicación (`shared/err
 | Excepción base | Código | Excepciones concretas |
 | :--- | :--- | :--- |
 | `InvalidInputException` | 400 | `InvalidDateRangeException` (`from` posterior a `to`); cupo ≤ 0 en el dominio, como respaldo de la validación |
+| `UnauthorizedException` | 401 | `InvalidCredentialsException` (usuario o contraseña incorrectos), con `WWW-Authenticate: Bearer` |
+| `AuthenticationException` de Spring Security | 401 | Falta el token o no es válido (llega desde la cadena de seguridad) |
+| `AccessDeniedException` de Spring Security | 403 | Token válido sin el permiso o el rol |
 | `NotFoundException` | 404 | `StudentNotFoundException`, `CourseNotFoundException` |
 | `ConflictException` | 409 | `DuplicateCarneException`, `DuplicateCourseCodeException`, `CourseAlreadyAssignedException` |
 | `BusinessRuleException` | 422 | `CourseFullException` |
@@ -233,7 +349,7 @@ Las respuestas de error nunca incluyen trazas de pila, mensajes de Java o SQL ni
 
 ## Contrato OpenAPI
 
-- **[docs/openapi.yaml](docs/openapi.yaml)** es el contrato escrito a mano y la **fuente de verdad**, como se decidió en el curso. Usa OpenAPI 3.1, va en la versión **1.1.0** (E3 agrega un endpoint sin romper los existentes) y documenta los cinco endpoints con todas sus respuestas de éxito y de error, cada una con ejemplos y con su tipo de medio (`application/json` o `application/problem+json`). Define los esquemas `Problem` y `ValidationProblem` (`Problem` más `errors`). Pasa `redocly lint` sin errores.
+- **[docs/openapi.yaml](docs/openapi.yaml)** es el contrato escrito a mano y la **fuente de verdad**, como se decidió en el curso. Usa OpenAPI 3.1 y va en la versión **2.0.0**: E4 rompe la compatibilidad, porque las operaciones que antes eran públicas ahora exigen token. Documenta los seis endpoints (los cinco de E1–E3 y el inicio de sesión) con todas sus respuestas de éxito y de error, cada una con ejemplos y con su tipo de medio (`application/json` o `application/problem+json`). Define los esquemas `Problem` y `ValidationProblem` (`Problem` más `errors`), el esquema de seguridad `bearerAuth` (JWT), aplicado a todas las operaciones salvo el inicio de sesión (`security: []`), y las respuestas `Unauthorized` (con la cabecera `WWW-Authenticate`) y `Forbidden`. Cada operación dice qué permiso o rol exige. Pasa `redocly lint` sin errores; quedan dos avisos de estilo que ya tenía la 1.1.0 (sin `license` y un servidor `localhost`).
 - Al compilar, el archivo se copia al classpath y se sirve en `/openapi.yaml`.
 - **Swagger UI** (`/swagger-ui.html`) tiene un selector con dos definiciones: «Contrato escrito» y «Generado por springdoc» (`/v3/api-docs`). La segunda sirve para explorar y detectar diferencias. Por ejemplo, el contrato generado documenta un único `200` por operación: ni el `201` de los `POST` ni ninguna respuesta de error.
 
@@ -252,6 +368,12 @@ gt.edu.cunoc.academic
 │   └── infrastructure/persistence/    StudentJpaEntity, …JpaRepository, …JpaMapper, …PersistenceAdapter
 ├── courses/                           módulo de cursos (mismo patrón)
 │   └── application/                   ICourseCatalog: findSummaryById, findSummaryByCode, findSummariesByIds, reserveSeat
+├── identity/                          módulo de cuentas e inicio de sesión (E4)
+│   ├── features/login/                «Iniciar sesión»: LoginRequest, LoginEndpoint, …WebMapper · LoginCommand, LoginUseCase
+│   ├── features/seedstaff/            crea las cuentas del personal al arrancar (ApplicationRunner + SeedStaffUseCase)
+│   ├── domain/                        AppUser, Role (y sus permisos), Permission
+│   ├── application/                   port/out/ (IUserRepository, IPasswordHasher, ITokenIssuer), exception/
+│   └── infrastructure/                persistence/ (JPA de app_user) · security/ (BCryptPasswordHasher, JwtTokenIssuer)
 ├── enrollments/                       módulo de asignaciones
 │   ├── features/assign/               ← slice REPR obligatorio: «Asignar curso»
 │   │   ├── web/                       AssignCourseRequest, AssignCourseEndpoint, AssignCourseResponse, AssignCourseWebMapper
@@ -261,8 +383,9 @@ gt.edu.cunoc.academic
 │   ├── domain/                        Enrollment (guarda studentId y courseId, no los objetos)
 │   ├── application/                   port/out/IEnrollmentRepository, exception/
 │   └── infrastructure/persistence/    JPA para escribir; JdbcClient con parámetros para el rango de fechas
-├── configuration/                     AcademicConfiguration (reloj de America/Guatemala)
-└── shared/errors/                     excepciones de aplicación + GlobalExceptionHandler
+├── configuration/                     AcademicConfiguration (reloj de America/Guatemala), SecurityConfiguration
+│                                      (cadena de filtros, codificador y validador de JWT), JwtProperties
+└── shared/errors/                     excepciones de aplicación + GlobalExceptionHandler (también 401 y 403)
 ```
 
 - **web/** es el adaptador primario: solo traduce HTTP (ruta, cuerpo, código de estado). Nunca aplica reglas ni toca repositorios.
@@ -334,6 +457,7 @@ Cada módulo crea sus propias tablas con su migración de Flyway, y el esquema e
 | `V3__create_enrollment.sql` | Tabla `enrollment` con `assigned_at` | `UNIQUE (student_id, course_id)`, llaves foráneas |
 | `V4__course_available_seats.sql` | El curso guarda sus lugares disponibles (`available_seats`) en lugar del contador de ocupados | `CHECK (available_seats >= 0)`, `CHECK (available_seats <= capacity)` |
 | `V5__index_enrollment_course_assigned_at.sql` | Índice `(course_id, assigned_at)` para la consulta por rango | — |
+| `V6__create_app_user.sql` | Tabla `app_user` (E4): usuario, hash BCrypt y rol. Los permisos no se guardan: salen del rol | `UNIQUE (username)`, `CHECK (role IN ('COORDINATOR', 'ASSISTANT'))` |
 
 ## Decisiones de diseño
 
@@ -351,6 +475,13 @@ Cada módulo crea sus propias tablas con su migración de Flyway, y el esquema e
 | **`@Service` y `@Transactional` en los casos de uso** | Es la decisión pragmática del laboratorio: menos configuración. Los casos de uso reciben sus dependencias por constructor, así que las pruebas unitarias los crean sin Spring. | El núcleo depende de anotaciones de Spring. |
 | **Todos los slices siguen REPR**, no solo «Asignar curso» | Una sola forma de leer el código en toda la API. | Más archivos por caso de uso que con un controlador por capas. |
 | **Reloj inyectado** (`Clock`, America/Guatemala) | Las fechas de registro y asignación usan la hora de Guatemala, y las pruebas pueden fijarla. | Ninguno relevante. |
+| **JWT propios firmados con HS256** (una clave compartida) | La misma API emite y valida el token, así que una clave simétrica basta y no hace falta un servidor de autorización. La clave vive en `.env`, y una de menos de 256 bits impide el arranque. | Quien tenga la clave puede emitir tokens. Si otro servicio tuviera que validarlos, convendría una firma asimétrica (RS256) para no repartir la clave. |
+| **Permisos derivados del rol**, definidos en el dominio (`Role`) | Las escrituras se autorizan por permiso (`hasAuthority("courses:write")`), así que la cadena no sabe qué rol concede qué. Mover un permiso de rol no toca la seguridad ni requiere migración. Es RBAC estándar con dos roles. | Dos cuentas del mismo rol siempre tienen los mismos permisos; dar permisos por cuenta pediría una tabla más. |
+| **Rol y permisos dentro del token** | Validar una petición no consulta la base de datos: la API solo verifica la firma. | Un cambio de rol se nota recién en el siguiente token; por eso dura poco (30 minutos). |
+| **Sin revocación ni tokens de renovación** | El ejercicio pide una cadena sin estado; una lista de tokens revocados sería estado. | Un token robado sirve hasta que vence. Se acota con la vigencia corta. |
+| **Cuentas del personal desde variables de entorno**, creadas al arrancar | Las credenciales no quedan en Git (ni siquiera un hash en una migración de demostración), y la base no necesita datos precargados. | Cambiar la contraseña en `.env` no la cambia en una base que ya tiene la cuenta. |
+| **Mismo 401 para usuario inexistente y contraseña incorrecta**, con la misma comparación BCrypt | Ni el mensaje ni el tiempo de respuesta revelan qué usuarios existen. | El usuario no sabe cuál de los dos datos escribió mal. |
+| **401 y 403 armados por `GlobalExceptionHandler`** | Un único traductor de errores: los 401 y 403 de los filtros tienen el mismo formato Problem Details que los demás. | Los manejadores de la cadena dependen del `HandlerExceptionResolver` de Spring MVC. |
 | **Listas sin paginación** (cursos del estudiante, estudiantes asignados) | Un estudiante tiene pocos cursos, y los estudiantes asignados a un curso nunca superan su cupo. | Si las listas crecieran, habría que pasar al formato `{content, page}`. |
 
 ## Estructura del repositorio
@@ -360,13 +491,15 @@ Cada módulo crea sus propias tablas con su migración de Flyway, y el esquema e
 ├── README.md
 ├── pom.xml · mvnw · mvnw.cmd · .mvn/       Maven Wrapper
 ├── docker-compose.yml                      PostgreSQL 16 con volumen persistente
-├── .env.example                            plantilla de credenciales (la copia .env no se versiona)
+├── .env.example                            plantilla de credenciales, clave JWT y cuentas (la copia .env no se versiona)
 ├── docs/openapi.yaml                       contrato OpenAPI escrito (fuente de verdad)
-├── http/academic-api.http                  colección de peticiones (flujo feliz + casos negativos)
+├── docs/evidencia/seguridad.md             respuestas observadas: acceso válido, 401 y 403
+├── http/academic-api.http                  colección de peticiones (inicio de sesión, flujo feliz, negativos, seguridad)
 └── src/
     ├── main/java/gt/edu/cunoc/academic/    código (ver «Arquitectura»)
     ├── main/resources/
     │   ├── application.properties
-    │   └── db/migration/                   V1 estudiantes · V2 cursos · V3 asignaciones · V4 lugares disponibles · V5 índice
-    └── test/java/gt/edu/cunoc/academic/    pruebas unitarias, de contrato HTTP, de transacción, de restricciones y de concurrencia
+    │   └── db/migration/                   V1 estudiantes · V2 cursos · V3 asignaciones · V4 lugares disponibles · V5 índice · V6 cuentas
+    ├── test/java/gt/edu/cunoc/academic/    pruebas unitarias, de contrato HTTP, de seguridad, de transacción, de restricciones y de concurrencia
+    └── test/resources/config/              clave JWT y cuentas ficticias, solo para pruebas
 ```
