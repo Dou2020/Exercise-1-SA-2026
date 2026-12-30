@@ -1,11 +1,36 @@
-# Base de datos local: docker compose up -d
+# La API desde su imagen publicada, con PostgreSQL. No construye nada: la imagen se descarga de Docker Hub.
+#   docker compose up -d              todo el sistema (API en http://localhost:8080)
+#   docker compose up -d postgres     solo la base, para desarrollar con ./mvnw spring-boot:run
 # Las credenciales salen de .env (copia de .env.example, fuera de Git). Los datos viven en el volumen academic-data,
 # así que sobreviven a reinicios; docker compose down -v los borra.
 name: academic-api
 
 services:
+  app:
+    image: doueduar2020/academic-api:1.0.0
+    environment:
+      SPRING_PROFILES_ACTIVE: ${APP_PROFILES:-docker}   # docker: log en JSON; default: log en texto
+      DB_HOST: postgres                                 # nombre del servicio: aquí localhost es el propio contenedor
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-academic_db}
+      DB_USER: ${DB_USER:-academic_user}
+      DB_PASSWORD: ${DB_PASSWORD:?Copie .env.example a .env y defina DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET en .env (openssl rand -base64 48)}
+      JWT_TTL: ${JWT_TTL:-30m}
+      APP_COORDINATOR_USERNAME: ${APP_COORDINATOR_USERNAME:?Defina APP_COORDINATOR_USERNAME en .env}
+      APP_COORDINATOR_PASSWORD: ${APP_COORDINATOR_PASSWORD:?Defina APP_COORDINATOR_PASSWORD en .env}
+      APP_ASSISTANT_USERNAME: ${APP_ASSISTANT_USERNAME:?Defina APP_ASSISTANT_USERNAME en .env}
+      APP_ASSISTANT_PASSWORD: ${APP_ASSISTANT_PASSWORD:?Defina APP_ASSISTANT_PASSWORD en .env}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    depends_on:                       # ordena el arranque; si está lista lo dice el HEALTHCHECK de la imagen
+      postgres:
+        condition: service_healthy
+
   postgres:
     image: postgres:16-alpine
+    # terse: el log de la base no repite los valores de una fila rechazada («Key (carne)=(…) already exists»)
+    command: ["postgres", "-c", "log_error_verbosity=terse"]
     environment:
       POSTGRES_DB: ${DB_NAME:-academic_db}
       POSTGRES_USER: ${DB_USER:-academic_user}

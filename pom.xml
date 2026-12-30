@@ -10,7 +10,7 @@
 	</parent>
 	<groupId>gt.edu.cunoc</groupId>
 	<artifactId>academic-api</artifactId>
-	<version>0.0.1-SNAPSHOT</version>
+	<version>1.0.0</version>
 	<name>academic-api</name>
 	<description>API de inscripción de estudiantes y asignación de cursos</description>
 
@@ -35,6 +35,11 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-flyway</artifactId>
+		</dependency>
+		<!-- Solo se expone /actuator/health (ver application.properties) -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-actuator</artifactId>
 		</dependency>
 		<!-- Spring Security como servidor de recursos: valida los JWT que emite el propio inicio de sesión -->
 		<dependency>

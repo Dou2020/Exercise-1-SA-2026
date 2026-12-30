@@ -8,7 +8,8 @@
 #
 # Ejecutar en orden sobre una base de datos vacía, para que los id nazcan en 1. PostgreSQL guarda los datos en un
 # volumen, así que para empezar de cero:
-#   docker compose down -v && docker compose up -d && ./mvnw spring-boot:run
+#   docker compose down -v && docker compose up -d --wait                               (la imagen publicada)
+#   docker compose down -v && docker compose up -d postgres && ./mvnw spring-boot:run   (el código local)
 #
 # La fecha de asignación es la de hoy (hora de Guatemala): el rango @desde–@hasta debe incluirla.
 
@@ -264,3 +265,20 @@ Content-Type: application/json
 ### 39. El asistente consulta los cursos del estudiante 1 → 200: las consultas exigen solo el rol
 GET {{base}}/api/students/1/courses
 Authorization: Bearer {{tokenAsistente}}
+
+### ---------------------------------------------------------------- Salud y correlación (E5)
+
+### 40. Salud, sin token → 200 {"status": "UP"}, sin componentes ni detalles
+GET {{base}}/actuator/health
+
+### 41. Readiness, sin token → 200; con PostgreSQL detenido, 503 {"status": "DOWN"}
+GET {{base}}/actuator/health/readiness
+
+### 42. Cualquier otro endpoint de Actuator, aun con token → 404: solo se expone la salud
+GET {{base}}/actuator/env
+Authorization: Bearer {{token}}
+
+### 43. X-Trace-Id propio → 404 con ese id en la cabecera, en traceId y en el log
+GET {{base}}/api/students/999999/courses
+Authorization: Bearer {{token}}
+X-Trace-Id: soporte-2026-001

@@ -1,0 +1,11 @@
+# Fuera del contexto de construcción: secretos, historial, compilados locales, archivos del IDE y lo que no es código.
+.env
+.env.*
+.git/
+.github/
+target/
+.idea/
+.vscode/
+*.log
+http/
+docs/evidencia/

@@ -8,6 +8,7 @@ import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.beans.TypeMismatchException;
 import org.springframework.http.HttpHeaders;
@@ -39,10 +40,13 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import jakarta.servlet.http.HttpServletRequest;
 
+import gt.edu.cunoc.academic.shared.web.RequestTracingFilter;
+
 /**
  * Único traductor de errores de la API. Todas las respuestas de error usan Problem Details (RFC 9457,
  * {@code application/problem+json}); los errores de forma agregan la extensión {@code errors: [{field, message}]}.
- * También arma los 401 y 403 de la cadena de seguridad, que se los entrega desde los filtros.
+ * También arma los 401 y 403 de la cadena de seguridad, que se los entrega desde los filtros. Todas llevan el
+ * {@code traceId} de la petición.
  * Nunca se exponen trazas de pila, mensajes de Java o SQL ni nombres de tablas.
  */
 @RestControllerAdvice
@@ -205,8 +209,13 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return problem;
     }
 
+    /** Dónde falló: la ruta y el {@code traceId}, con el que se encuentran las líneas de log de esta petición. */
     private static ProblemDetail withInstance(ProblemDetail problem, HttpServletRequest request) {
         problem.setInstance(URI.create(request.getRequestURI()));
+        String traceId = MDC.get(RequestTracingFilter.MDC_KEY);
+        if (traceId != null) {
+            problem.setProperty(RequestTracingFilter.MDC_KEY, traceId);
+        }
         return problem;
     }
 

@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: API de inscripción de estudiantes y asignación de cursos
-  version: 2.0.0
-  summary: Unidad académica ficticia · Ejercicios individuales E1–E4 · Software Avanzado · CUNOC · USAC
+  version: 2.1.0
+  summary: Unidad académica ficticia · Ejercicios individuales E1–E5 · Software Avanzado · CUNOC · USAC
   description: |
     Contrato escrito y **fuente de verdad** de la API. El contrato que genera springdoc
     (`/v3/api-docs`) sirve solo para explorar y detectar diferencias.
@@ -41,12 +41,19 @@ info:
     Los errores de forma agregan la extensión `errors` con un elemento por campo inválido.
     Las respuestas de error nunca incluyen trazas de pila ni mensajes internos.
 
+    ## Correlación (E5)
+    Toda respuesta trae la cabecera `X-Trace-Id`, y los errores repiten ese valor en `traceId`. Es el identificador que
+    llevan las líneas de log de la petición: al reportar un problema, inclúyalo. El cliente puede enviar el suyo en
+    `X-Trace-Id` (letras, dígitos y guiones, hasta 64); si no lo envía o no cumple ese formato, la API genera uno.
+
+    La versión 2.1.0 solo agrega esto: es compatible con la 2.0.0.
+
     ## Fechas
     Las fechas y horas se expresan en hora de Guatemala (UTC−6). Los parámetros `from` y `to` son fechas ISO
     (`AAAA-MM-DD`) e incluyen el día completo.
 servers:
   - url: http://localhost:8080
-    description: Ejecución local (`./mvnw spring-boot:run`)
+    description: Ejecución local (`docker compose up -d` o `./mvnw spring-boot:run`)
 # Desde E4 toda operación exige un JWT, salvo las que declaran `security: []` (el inicio de sesión).
 security:
   - bearerAuth: []
@@ -893,6 +900,11 @@ components:
           type: string
           format: uri-reference
           description: Ruta de la petición que falló.
+        traceId:
+          type: string
+          pattern: '^[A-Za-z0-9-]{1,64}$'
+          description: Identificador de la petición, el mismo de la cabecera `X-Trace-Id` y del log.
+          example: 7f3a0c1d9b2e4f60a1c5d8e2b4967f13
 
     ValidationProblem:
       description: |

@@ -1,6 +1,6 @@
 # API de inscripción de estudiantes y asignación de cursos
 
-Ejercicios individuales E1–E4 · Software Avanzado · Ingeniería en Ciencias y Sistemas · CUNOC · USAC.
+Ejercicios individuales E1–E5 · Software Avanzado · Ingeniería en Ciencias y Sistemas · CUNOC · USAC.
 
 API REST de una unidad académica ficticia. Permite registrar estudiantes y cursos, asignar cursos a un estudiante respetando el cupo, y consultar los cursos de cada estudiante. «Asignar curso» está construido como un slice **REPR** con un **Command** como entrada del caso de uso. Las entradas se validan con **Jakarta Bean Validation**, todos los errores usan **Problem Details (RFC 9457)** y el contrato **OpenAPI** describe las respuestas de éxito y de error.
 
@@ -8,10 +8,13 @@ Desde E3 la API usa **PostgreSQL** (Docker Compose, volumen persistente, credenc
 
 Desde E4 la API se protege con **Spring Security y JWT**. La cadena de filtros es sin estado: solo el inicio de sesión y la documentación son públicos, y todo lo demás exige un token `Bearer`. La API emite el token con su propio inicio de sesión (contraseñas en **BCrypt**) y valida su firma, su vigencia y su emisor en cada petición. Además del rol, las escrituras exigen un **permiso**: registrar un curso pide `courses:write`, y quien no lo tiene recibe **403**. Los 401 y 403 salen en el mismo formato Problem Details que el resto de errores.
 
+Desde E5 la API se distribuye como **imagen de Docker Hub** y se diagnostica sin abrir el código: `docker compose up -d` la levanta con PostgreSQL sin compilar nada, `/actuator/health` dice si puede atender, y el log sale en **JSON** con un identificador por petición.
+
 ## Contenido
 
 - [Requisitos](#requisitos)
 - [Ejecución](#ejecución)
+- [Imagen, health check y log JSON](#imagen-health-check-y-log-json)
 - [Pruebas](#pruebas)
 - [Endpoints y reglas de negocio](#endpoints-y-reglas-de-negocio)
 - [Seguridad](#seguridad)
@@ -25,8 +28,8 @@ Desde E4 la API se protege con **Spring Security y JWT**. La cadena de filtros e
 
 ## Requisitos
 
-- **JDK 21 o superior.**
-- **Docker** con Compose v2: levanta PostgreSQL para ejecutar la API y lo usan las pruebas (Testcontainers).
+- **Docker** con Compose v2. Es lo único necesario para ejecutar la API desde su imagen; también lo usan las pruebas (Testcontainers).
+- **JDK 21 o superior**, solo para desarrollar o ejecutar las pruebas.
 - Maven no hace falta: el proyecto trae el Maven Wrapper (`./mvnw`), que descarga la versión correcta la primera vez.
 
 | Componente | Versión |
@@ -37,30 +40,45 @@ Desde E4 la API se protege con **Spring Security y JWT**. La cadena de filtros e
 | Base de datos | PostgreSQL 16 (`postgres:16-alpine`) en Docker Compose |
 | Migraciones | Flyway (con `flyway-database-postgresql`) |
 | OpenAPI / Swagger UI | springdoc-openapi 3.2.1 |
+| Diagnóstico | Spring Boot Actuator (solo `health`), log estructurado en Elastic Common Schema |
+| Imagen | `eclipse-temurin:21-jre-alpine`, publicada por GitHub Actions |
 | Pruebas | JUnit, Mockito, AssertJ, MockMvc, spring-security-test, Testcontainers 2 |
 
 ## Ejecución
 
+### Desde la imagen publicada
+
 ```bash
-cp .env.example .env          # una sola vez; luego cambie DB_PASSWORD, JWT_SECRET y las contraseñas APP_* en .env
-docker compose up -d          # PostgreSQL 16 en 127.0.0.1:5434, con volumen persistente
+cp .env.example .env          # una sola vez; luego cambie los valores change_me
+docker compose up -d --wait   # descarga doueduar2020/academic-api:1.0.0 y espera a que esté lista
+curl http://localhost:8080/actuator/health
+```
+
+`JWT_SECRET` debe tener al menos 32 bytes (`openssl rand -base64 48`). Si el puerto 8080 está ocupado, cambie `APP_PORT` en `.env`.
+
+### Desde el código
+
+```bash
+docker compose up -d postgres # solo PostgreSQL 16, en 127.0.0.1:5434 y con volumen persistente
 ./mvnw spring-boot:run        # Flyway aplica las migraciones al arrancar
 ```
 
-La API queda en `http://localhost:8080`. En Windows: `mvnw.cmd spring-boot:run`.
+En ambos casos la API queda en `http://localhost:8080`, así que no pueden correr a la vez en el mismo puerto. En Windows: `mvnw.cmd spring-boot:run`.
 
 Sin Docker Compose ni `.env`, `./mvnw spring-boot:test-run` arranca la API con un PostgreSQL desechable en Testcontainers (los datos se pierden al detenerla). En ese modo la clave JWT y las cuentas son las ficticias de [src/test/resources/config/application.properties](src/test/resources/config/application.properties) (`coordinador.prueba` y `asistente.prueba`), que solo sirven para pruebas.
 
 ### Base de datos y credenciales
 
-- [docker-compose.yml](docker-compose.yml) levanta `postgres:16-alpine` y guarda los datos en el volumen `academic-data`: sobreviven a `docker compose down` y a reinicios. `docker compose down -v` borra el volumen y la siguiente ejecución empieza vacía, con los id desde 1.
-- Las credenciales **no están en Git**: ni la de la base de datos, ni la clave de firma de los JWT, ni las contraseñas del personal. [.env.example](.env.example) es la plantilla versionada, con los nombres de las variables y valores de ejemplo que no sirven; la copia `.env` está en `.gitignore`. Compose lee `.env` para crear la base de datos y falla de inmediato si falta `DB_PASSWORD`. La aplicación lo importa con `spring.config.import=optional:file:.env[.properties]`; las variables de entorno reales tienen prioridad.
-- El puerto se publica solo en `127.0.0.1` y es el **5434** del host, para no chocar con un PostgreSQL ya instalado (5432).
+- [docker-compose.yml](docker-compose.yml) levanta la API y `postgres:16-alpine`, y guarda los datos en el volumen `academic-data`: sobreviven a `docker compose down` y a reinicios. `docker compose down -v` borra el volumen y la siguiente ejecución empieza vacía, con los id desde 1.
+- Las credenciales **no están en Git**: ni la de la base de datos, ni la clave de firma de los JWT, ni las contraseñas del personal. [.env.example](.env.example) es la plantilla versionada, con los nombres de las variables y valores de ejemplo que no sirven; la copia `.env` está en `.gitignore`. Compose lee `.env` para la base de datos y la API, y falla de inmediato si falta una variable obligatoria. Fuera de Compose, la aplicación lo importa con `spring.config.import=optional:file:.env[.properties]`; las variables de entorno reales tienen prioridad.
+- Los puertos se publican solo en `127.0.0.1`. El de PostgreSQL es el **5434** del host, para no chocar con un PostgreSQL ya instalado (5432).
 
 | Variable | Valor por defecto | Uso |
 | :--- | :--- | :--- |
-| `DB_HOST` | `localhost` | Host de PostgreSQL |
-| `DB_PORT` | `5434` | Puerto publicado por Compose |
+| `APP_PORT` | `8080` | Puerto del host para la API en Compose |
+| `APP_PROFILES` | `docker` | Perfil de la API en Compose: `docker` escribe el log en JSON; `default`, en texto |
+| `DB_HOST` | `localhost` | Host de PostgreSQL. Dentro de Compose la API usa el servicio `postgres` |
+| `DB_PORT` | `5434` | Puerto de PostgreSQL publicado por Compose |
 | `DB_NAME` | `academic_db` | Base de datos |
 | `DB_USER` | `academic_user` | Usuario |
 | `DB_PASSWORD` | (sin valor) | Contraseña; obligatoria en `.env` |
@@ -77,8 +95,84 @@ Las dos cuentas del personal se crean al arrancar si no existen, con la contrase
 | Swagger UI | `http://localhost:8080/swagger-ui.html` |
 | Contrato escrito | `http://localhost:8080/openapi.yaml` (copia de [docs/openapi.yaml](docs/openapi.yaml)) |
 | Contrato generado | `http://localhost:8080/v3/api-docs` |
+| Salud | `http://localhost:8080/actuator/health` |
 
-Para generar un JAR ejecutable: `./mvnw package` y luego `java -jar target/academic-api-0.0.1-SNAPSHOT.jar`.
+Para generar un JAR ejecutable: `./mvnw package` y luego `java -jar target/academic-api-1.0.0.jar`.
+
+## Imagen, health check y log JSON
+
+### La imagen
+
+| | |
+| :--- | :--- |
+| Imagen | [`doueduar2020/academic-api`](https://hub.docker.com/r/doueduar2020/academic-api) |
+| Etiqueta | `1.0.0`, la `<version>` del `pom.xml` |
+| Usuario | `app`, sin privilegios |
+| Perfil por defecto | `docker` (log en JSON) |
+
+```bash
+docker pull doueduar2020/academic-api:1.0.0          # descargarla
+docker compose up -d --wait                          # ejecutarla con su base (ver «Ejecución»)
+docker build -t doueduar2020/academic-api:1.0.0 .    # construirla desde el código
+```
+
+El [Dockerfile](Dockerfile) tiene dos etapas. La primera compila con el JDK y Maven; a la final solo pasan el JRE y el JAR. Ningún secreto entra en la imagen: [.dockerignore](.dockerignore) deja fuera `.env`, y las credenciales llegan por variables de entorno al ejecutarla.
+
+**Publicación.** [ci.yml](.github/workflows/ci.yml) corre las pruebas, construye la imagen, la sube a Docker Hub y comprueba que el sistema arranca con la recién publicada. Publican un push a `main` (`1.0.0` y `latest`) y un tag `v*` (solo `1.0.0`):
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+Necesita dos secretos en *Settings → Secrets and variables → Actions*: `DOCKERHUB_USERNAME` y `DOCKERHUB_TOKEN`, un token personal con permiso *Read & Write*. Para publicar otra versión se cambia la `<version>` del `pom.xml` y la etiqueta en `docker-compose.yml`; si no coinciden, el workflow falla antes de subir nada.
+
+### El health check
+
+```bash
+curl http://localhost:8080/actuator/health
+```
+
+```json
+{"groups":["liveness","readiness"],"status":"UP"}
+```
+
+| Ruta | Pregunta que responde | Con PostgreSQL caído |
+| :--- | :--- | :--- |
+| `/actuator/health/liveness` | ¿El proceso sigue vivo? | `200` `{"status":"UP"}`: reiniciar la API no arregla la base |
+| `/actuator/health/readiness` | ¿Puede atender peticiones? Incluye la base de datos | `503` `{"status":"DOWN"}` en 3 s |
+| `/actuator/health` | Resumen de todo | `503` `{"status":"DOWN"}` |
+
+Las tres son públicas y no muestran componentes ni detalles. El `HEALTHCHECK` de la imagen consulta la readiness, así que `docker compose ps` marca la API `healthy` solo si también responde la base. PostgreSQL tiene su propio health check (`pg_isready`), y la API espera a que pase antes de arrancar.
+
+`health` es lo único de Actuator que se expone: `/actuator`, `/actuator/env`, `/actuator/metrics` y los demás responden 401 sin token y 404 con uno.
+
+### El log JSON
+
+El perfil `docker` escribe un objeto JSON por línea, en formato Elastic Common Schema. La imagen lo trae activo; sin él, el log sale en texto.
+
+```bash
+docker compose logs --no-log-prefix app                            # JSON
+APP_PROFILES=default docker compose up -d                          # texto, en Compose
+./mvnw spring-boot:run -Dspring-boot.run.profiles=docker           # JSON, desde el código
+```
+
+Una petición sin token, tal como quedó en el log:
+
+```json
+{"@timestamp":"2026-12-30T03:27:07.790408785Z","log":{"level":"INFO","logger":"gt.edu.cunoc.academic.shared.web.RequestTracingFilter"},"process":{"pid":1,"thread":{"name":"http-nio-8080-exec-5"}},"service":{"name":"academic-api","version":"1.0.0"},"message":"GET /api/students/1/courses -> 401 (1 ms)","traceId":"soporte-2026-002","ecs":{"version":"8.11"}}
+```
+
+**Correlación.** [RequestTracingFilter](src/main/java/gt/edu/cunoc/academic/shared/web/RequestTracingFilter.java) da un `traceId` a cada petición. Está en todas sus líneas de log, en la cabecera `X-Trace-Id` de la respuesta y en el cuerpo de los errores. Con el valor que reporta un cliente se encuentra lo que pasó:
+
+```bash
+docker compose logs --no-log-prefix app | jq -c 'select(.traceId == "soporte-2026-002")'
+```
+
+El cliente puede enviar su propio `X-Trace-Id` (letras, dígitos y guiones, hasta 64). Cualquier otro valor se descarta y la API genera uno, para que nadie pueda escribir texto suyo en el log.
+
+**Sin datos sensibles.** Por cada petición se registra el método, la ruta, el estado y la duración; nunca la consulta (`?…`), las cabeceras ni el cuerpo, donde viajan tokens, contraseñas y datos de estudiantes. Además, cuando PostgreSQL rechaza una fila repetida, el log dice qué restricción falló pero no los valores, que incluirían el carné.
+
+Las respuestas completas, con la base caída y la búsqueda de datos sensibles, están en [docs/evidencia/distribucion.md](docs/evidencia/distribucion.md).
 
 ## Pruebas
 
@@ -97,6 +191,7 @@ Las pruebas de integración no usan la base de Compose: cada contexto de Spring 
 | Transacción | `AssignCourseTransactionTest` | Asignar descuenta un lugar y guarda la fecha; sin cupo no se escribe nada; si el `INSERT` de la asignación falla después de descontar el lugar, la transacción lo devuelve |
 | Restricciones de la base | `DatabaseConstraintsTest` | Con SQL directo, sin pasar por los casos de uso: carné único, código único, curso no repetido por estudiante, lugares disponibles nunca negativos ni mayores que el cupo, cupo mayor que cero |
 | Seguridad | `SecurityIntegrationTest` (MockMvc + PostgreSQL) | Inicio de sesión real: 200 con un token cuyos claims son el emisor, el rol y sus permisos; 401 con el mismo mensaje para contraseña incorrecta y usuario inexistente; 400 con campos vacíos. Acceso válido con el token del inicio de sesión. **401** sin token (`WWW-Authenticate: Bearer`) y con un token mal formado, firmado con otra clave, vencido o de otro emisor (`error="invalid_token"`). **403** para el asistente que registra un curso; 403 para un token con el rol pero sin permisos (la escritura se decide por permiso) y para uno sin rol en una consulta. La documentación es pública |
+| Diagnóstico | Desde E5: `DiagnosticsIntegrationTest` (MockMvc + PostgreSQL); `RequestTracingFilterTest` y `JsonLogTest`, sin Spring | La salud es pública y sin detalles, y nada más de Actuator se expone, ni con token. El `traceId` es el mismo en la cabecera, el cuerpo y el log; un id inseguro del cliente se reemplaza. Con el perfil `docker` cada línea es un objeto JSON. El log no contiene la contraseña, el usuario, el token ni el carné de una fila rechazada |
 | Concurrencia | `AssignCourseConcurrencyTest` | Diez estudiantes piden a la vez un curso con cupo 3: se aceptan exactamente 3, quedan 3 filas y el cupo disponible termina en 0 |
 
 ## Endpoints y reglas de negocio
@@ -144,7 +239,7 @@ La configuración está en [SecurityConfiguration](src/main/java/gt/edu/cunoc/ac
 
 **Cadena sin estado.** La API es un servidor de recursos OAuth 2.0 que valida sus propios JWT. No usa sesiones (`STATELESS`), cookies, formulario de inicio de sesión ni HTTP Basic, así que CSRF no aplica y está desactivado. Cada petición trae su token en `Authorization: Bearer <token>` y la API lo valida sola, sin consultar la base de datos.
 
-**Rutas públicas (mínimas y explícitas):** `POST /api/auth/login`, la documentación (`/swagger-ui.html`, `/swagger-ui/**`, `/v3/api-docs/**`, `/openapi.yaml`) y `/error`. Todo lo demás exige token (`anyRequest().authenticated()`).
+**Rutas públicas (mínimas y explícitas):** `POST /api/auth/login`, la documentación (`/swagger-ui.html`, `/swagger-ui/**`, `/v3/api-docs/**`, `/openapi.yaml`), la salud (`/actuator/health/**`) y `/error`. Todo lo demás exige token (`anyRequest().authenticated()`).
 
 **Roles y permisos.** Cada cuenta tiene un rol, y cada rol concede un conjunto fijo de permisos. La relación está en un solo lugar, [Role](src/main/java/gt/edu/cunoc/academic/identity/domain/Role.java):
 
@@ -179,7 +274,7 @@ Al recibirlo, la API valida la **firma** (HS256 con la misma clave), la **vigenc
 
 **Contraseñas.** Se guarda solo su hash BCrypt (tabla `app_user`, migración `V6__create_app_user.sql`). Un usuario inexistente se compara contra un hash ficticio, así que tarda lo mismo y recibe el mismo mensaje que una contraseña incorrecta: «Usuario o contraseña incorrectos». Ni el `toString` del Request ni el del Command muestran la contraseña.
 
-**401 y 403.** Ocurren en los filtros, antes de llegar a un controlador. El punto de entrada y el manejador de acceso denegado los entregan al `HandlerExceptionResolver` de Spring MVC. Así los arma el mismo `GlobalExceptionHandler` que el resto de errores, con `title`, `status`, `detail` e `instance` y `Content-Type: application/problem+json`:
+**401 y 403.** Ocurren en los filtros, antes de llegar a un controlador. El punto de entrada y el manejador de acceso denegado los entregan al `HandlerExceptionResolver` de Spring MVC. Así los arma el mismo `GlobalExceptionHandler` que el resto de errores, con `title`, `status`, `detail`, `instance` y `traceId`, y `Content-Type: application/problem+json`:
 
 | Caso | Código | `WWW-Authenticate` | `detail` |
 | :--- | :--- | :--- | :--- |
@@ -193,7 +288,8 @@ Al recibirlo, la API valida la **firma** (HS256 con la misma clave), la **vigenc
   "title": "Acceso denegado",
   "status": 403,
   "detail": "No tiene permiso para realizar esta operación",
-  "instance": "/api/courses"
+  "instance": "/api/courses",
+  "traceId": "7f3a0c1d9b2e4f60a1c5d8e2b4967f13"
 }
 ```
 
@@ -291,7 +387,7 @@ Respuesta de «Estudiantes asignados»:
 ]
 ```
 
-La colección [http/academic-api.http](http/academic-api.http) tiene 41 peticiones en orden. Las dos primeras inician sesión como coordinador y como asistente. Siguen el flujo feliz, todos los casos negativos (400, 404, 409, 422, 406 y 415) y, desde E4, los de seguridad (401, 403 y el acceso que sí concede el rol del asistente). Se ejecuta sobre una base vacía (`docker compose down -v && docker compose up -d`) desde VS Code con **REST Client**. Usa su sintaxis: las credenciales salen de `.env` con `{{$dotenv APP_…}}` y el token, de la respuesta con nombre `loginCoordinador`. Por eso no corre tal cual en el cliente HTTP de IntelliJ. El 2026-12-21 se ejecutó completa contra una base vacía, y las 41 respondieron el código que indica su título.
+La colección [http/academic-api.http](http/academic-api.http) tiene 45 peticiones en orden. Las dos primeras inician sesión como coordinador y como asistente. Siguen el flujo feliz, todos los casos negativos (400, 404, 409, 422, 406 y 415), los de seguridad (401, 403 y el acceso que sí concede el rol del asistente) y, desde E5, la salud y el `X-Trace-Id`. Se ejecuta sobre una base vacía (`docker compose down -v && docker compose up -d --wait`) desde VS Code con **REST Client**. Usa su sintaxis: las credenciales salen de `.env` con `{{$dotenv APP_…}}` y el token, de la respuesta con nombre `loginCoordinador`. Por eso no corre tal cual en el cliente HTTP de IntelliJ. El 2026-12-29 se envió completa a la API en su contenedor, con una base vacía, y las 45 respondieron el código que indica su título.
 
 ## Formato uniforme de errores
 
@@ -303,6 +399,7 @@ Todos los errores, tanto los de las reglas de negocio como los que produce Sprin
 | `status` | Código HTTP |
 | `detail` | Explicación de esta ocurrencia («El curso no tiene cupo disponible») |
 | `instance` | Ruta que falló |
+| `traceId` | Identificador de la petición, el mismo de la cabecera `X-Trace-Id` y del log |
 | `errors` | Solo en errores de forma: un `{field, message}` por campo inválido |
 
 Error de forma:
@@ -317,7 +414,8 @@ Error de forma:
     { "field": "carne", "message": "El carné debe tener exactamente 9 dígitos" },
     { "field": "email", "message": "El correo no tiene un formato válido" },
     { "field": "name", "message": "El nombre es obligatorio" }
-  ]
+  ],
+  "traceId": "b81e5f0c2a7d4936a4f1d09c6e3b7852"
 }
 ```
 
@@ -328,7 +426,8 @@ Violación de una regla de negocio:
   "title": "Regla de negocio incumplida",
   "status": 422,
   "detail": "El curso no tiene cupo disponible",
-  "instance": "/api/students/2/courses"
+  "instance": "/api/students/2/courses",
+  "traceId": "0d6c9a3f7b1e4852bb2f5a8e4c1d7096"
 }
 ```
 
@@ -349,7 +448,7 @@ Las respuestas de error nunca incluyen trazas de pila, mensajes de Java o SQL ni
 
 ## Contrato OpenAPI
 
-- **[docs/openapi.yaml](docs/openapi.yaml)** es el contrato escrito a mano y la **fuente de verdad**, como se decidió en el curso. Usa OpenAPI 3.1 y va en la versión **2.0.0**: E4 rompe la compatibilidad, porque las operaciones que antes eran públicas ahora exigen token. Documenta los seis endpoints (los cinco de E1–E3 y el inicio de sesión) con todas sus respuestas de éxito y de error, cada una con ejemplos y con su tipo de medio (`application/json` o `application/problem+json`). Define los esquemas `Problem` y `ValidationProblem` (`Problem` más `errors`), el esquema de seguridad `bearerAuth` (JWT), aplicado a todas las operaciones salvo el inicio de sesión (`security: []`), y las respuestas `Unauthorized` (con la cabecera `WWW-Authenticate`) y `Forbidden`. Cada operación dice qué permiso o rol exige. Pasa `redocly lint` sin errores; quedan dos avisos de estilo que ya tenía la 1.1.0 (sin `license` y un servidor `localhost`).
+- **[docs/openapi.yaml](docs/openapi.yaml)** es el contrato escrito a mano y la **fuente de verdad**, como se decidió en el curso. Usa OpenAPI 3.1 y va en la versión **2.1.0**. La 2.0.0 (E4) rompió la compatibilidad, porque las operaciones que antes eran públicas ahora exigen token; la 2.1.0 (E5) solo agrega `X-Trace-Id` y `traceId`. Documenta los seis endpoints (los cinco de E1–E3 y el inicio de sesión) con todas sus respuestas de éxito y de error, cada una con ejemplos y con su tipo de medio (`application/json` o `application/problem+json`). Define los esquemas `Problem` y `ValidationProblem` (`Problem` más `errors`), el esquema de seguridad `bearerAuth` (JWT), aplicado a todas las operaciones salvo el inicio de sesión (`security: []`), y las respuestas `Unauthorized` (con la cabecera `WWW-Authenticate`) y `Forbidden`. Cada operación dice qué permiso o rol exige. Pasa `redocly lint` sin errores; quedan dos avisos de estilo que ya tenía la 1.1.0 (sin `license` y un servidor `localhost`).
 - Al compilar, el archivo se copia al classpath y se sirve en `/openapi.yaml`.
 - **Swagger UI** (`/swagger-ui.html`) tiene un selector con dos definiciones: «Contrato escrito» y «Generado por springdoc» (`/v3/api-docs`). La segunda sirve para explorar y detectar diferencias. Por ejemplo, el contrato generado documenta un único `200` por operación: ni el `201` de los `POST` ni ninguna respuesta de error.
 
@@ -385,7 +484,8 @@ gt.edu.cunoc.academic
 │   └── infrastructure/persistence/    JPA para escribir; JdbcClient con parámetros para el rango de fechas
 ├── configuration/                     AcademicConfiguration (reloj de America/Guatemala), SecurityConfiguration
 │                                      (cadena de filtros, codificador y validador de JWT), JwtProperties
-└── shared/errors/                     excepciones de aplicación + GlobalExceptionHandler (también 401 y 403)
+└── shared/                            errors/ (excepciones de aplicación + GlobalExceptionHandler, también 401 y 403)
+                                       web/ (RequestTracingFilter: X-Trace-Id y una línea de log por petición)
 ```
 
 - **web/** es el adaptador primario: solo traduce HTTP (ruta, cuerpo, código de estado). Nunca aplica reglas ni toca repositorios.
@@ -482,6 +582,11 @@ Cada módulo crea sus propias tablas con su migración de Flyway, y el esquema e
 | **Cuentas del personal desde variables de entorno**, creadas al arrancar | Las credenciales no quedan en Git (ni siquiera un hash en una migración de demostración), y la base no necesita datos precargados. | Cambiar la contraseña en `.env` no la cambia en una base que ya tiene la cuenta. |
 | **Mismo 401 para usuario inexistente y contraseña incorrecta**, con la misma comparación BCrypt | Ni el mensaje ni el tiempo de respuesta revelan qué usuarios existen. | El usuario no sabe cuál de los dos datos escribió mal. |
 | **401 y 403 armados por `GlobalExceptionHandler`** | Un único traductor de errores: los 401 y 403 de los filtros tienen el mismo formato Problem Details que los demás. | Los manejadores de la cadena dependen del `HandlerExceptionResolver` de Spring MVC. |
+| **Perfil `docker` para el log JSON** (Elastic Common Schema de Spring Boot) | El formato depende del ambiente: texto para leerlo al desarrollar, JSON para que un recolector lo procese. Spring Boot lo trae, sin bibliotecas ni un `logback.xml`. | Leer el JSON a simple vista cuesta; para eso está `jq` o `APP_PROFILES=default`. |
+| **Se acepta el `X-Trace-Id` del cliente**, si es seguro | Permite seguir una operación desde quien la inició. El formato restringido impide inyectar líneas en el log. | Dos peticiones pueden traer el mismo id. |
+| **La readiness incluye la base; la liveness, no** | Sin PostgreSQL la API no puede atender, y conviene que se note. Pero reiniciarla no lo arregla. | Si la base falla, el contenedor queda `unhealthy` aunque el proceso esté bien. |
+| **3 s de espera por una conexión** (Hikari trae 30 s) | Con la base caída, la readiness respondía 503 a los 30 s, más de lo que espera el health check. Ahora responde en 3 s, y las demás peticiones tampoco quedan colgadas. | Con el pool agotado más de 3 s, una petición falla en lugar de seguir esperando. |
+| **La etiqueta de la imagen es la versión del `pom.xml`** | Una etiqueta fija dice qué código corre, y el log la repite en `service.version`. Compose no usa `latest`, que cambia sin avisar. | Hay que subir la versión en dos archivos; el workflow comprueba que coincidan. |
 | **Listas sin paginación** (cursos del estudiante, estudiantes asignados) | Un estudiante tiene pocos cursos, y los estudiantes asignados a un curso nunca superan su cupo. | Si las listas crecieran, habría que pasar al formato `{content, page}`. |
 
 ## Estructura del repositorio
@@ -490,16 +595,19 @@ Cada módulo crea sus propias tablas con su migración de Flyway, y el esquema e
 .
 ├── README.md
 ├── pom.xml · mvnw · mvnw.cmd · .mvn/       Maven Wrapper
-├── docker-compose.yml                      PostgreSQL 16 con volumen persistente
+├── Dockerfile · .dockerignore              imagen de la API: dos etapas, usuario sin privilegios, HEALTHCHECK
+├── docker-compose.yml                      la API desde su imagen publicada y PostgreSQL 16 con volumen persistente
+├── .github/workflows/ci.yml                pruebas, publicación en Docker Hub y arranque desde lo publicado
 ├── .env.example                            plantilla de credenciales, clave JWT y cuentas (la copia .env no se versiona)
 ├── docs/openapi.yaml                       contrato OpenAPI escrito (fuente de verdad)
 ├── docs/evidencia/seguridad.md             respuestas observadas: acceso válido, 401 y 403
-├── http/academic-api.http                  colección de peticiones (inicio de sesión, flujo feliz, negativos, seguridad)
+├── docs/evidencia/distribucion.md          respuestas observadas: imagen, health check y log JSON
+├── http/academic-api.http                  colección de peticiones (inicio de sesión, flujo feliz, negativos, seguridad, salud)
 └── src/
     ├── main/java/gt/edu/cunoc/academic/    código (ver «Arquitectura»)
     ├── main/resources/
-    │   ├── application.properties
+    │   ├── application.properties · application-docker.properties (log JSON)
     │   └── db/migration/                   V1 estudiantes · V2 cursos · V3 asignaciones · V4 lugares disponibles · V5 índice · V6 cuentas
-    ├── test/java/gt/edu/cunoc/academic/    pruebas unitarias, de contrato HTTP, de seguridad, de transacción, de restricciones y de concurrencia
+    ├── test/java/gt/edu/cunoc/academic/    pruebas unitarias, de contrato HTTP, de seguridad, de diagnóstico, de transacción, de restricciones y de concurrencia
     └── test/resources/config/              clave JWT y cuentas ficticias, solo para pruebas
 ```

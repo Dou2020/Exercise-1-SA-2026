@@ -30,8 +30,9 @@ import gt.edu.cunoc.academic.identity.domain.Role;
  * cada petición lo presenta en {@code Authorization: Bearer}. La API lo valida sola (firma, vigencia y emisor), sin
  * sesiones ni cookies, así que no aplica CSRF.
  *
- * <p>Las rutas públicas son solo el inicio de sesión y la documentación. Las escrituras exigen un <b>permiso</b>
- * ({@code hasAuthority}); las consultas, uno de los dos roles; cualquier otra ruta, un token válido.
+ * <p>Las rutas públicas son solo el inicio de sesión, la documentación y {@code /actuator/health}. Las escrituras
+ * exigen un <b>permiso</b> ({@code hasAuthority}); las consultas, uno de los dos roles; cualquier otra ruta, un token
+ * válido.
  *
  * <p>Los 401 y 403 que detecta la cadena de filtros, antes de llegar a un controlador, se entregan al
  * {@code HandlerExceptionResolver} de Spring MVC: así también los arma {@code GlobalExceptionHandler}, con el mismo
@@ -61,10 +62,12 @@ public class SecurityConfiguration {
                 .logout(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(access -> access
-                        // Públicas: el inicio de sesión, la documentación y la página de error de Spring
+                        // Públicas: el inicio de sesión, la documentación, la salud y la página de error de Spring
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET, "/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs",
                                 "/v3/api-docs/**", "/openapi.yaml").permitAll()
+                        // Salud: la consultan Docker y los monitores, sin token. Es lo único de Actuator que se expone
+                        .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/error").permitAll()
                         // Escrituras: por permiso, no por rol
                         .requestMatchers(HttpMethod.POST, "/api/courses")
